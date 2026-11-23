@@ -3,24 +3,29 @@ import { URI_SRC } from '@/config.js'
 /**
  * 构造百度地图 URI（路线规划）
  * 官方文档: https://lbsyun.baidu.com/index.php?title=webapi/uri/api-direction
+ * origin/destination 格式: name:地点名|latlng:纬度,经度（URI API 是纬度在前，与静态图的经度在前不同）
  */
-function buildDirectionUri(poi, mode = 'driving') {
+function buildDirectionUri(poi, mode = 'driving', origin = null) {
 	const dest = `name:${encodeURIComponent(poi.name)}|latlng:${poi.lat},${poi.lng}`
+	const org = origin && origin.name
+		? `origin=name:${encodeURIComponent(origin.name)}|latlng:${origin.lat},${origin.lng}&`
+		: ''
 	return {
 		// scheme: 直接唤起百度地图 App
-		scheme: `baidumap://map/direction?destination=${dest}&mode=${mode}&coord_type=bd09ll&src=${URI_SRC}`,
+		scheme: `baidumap://map/direction?${org}destination=${dest}&mode=${mode}&coord_type=bd09ll&src=${URI_SRC}`,
 		// web: 兜底，打开百度地图 H5（页内也可唤起 App）
-		web: `https://api.map.baidu.com/direction?destination=${dest}&mode=${mode}&coord_type=bd09ll&output=html&src=${URI_SRC}`
+		web: `https://api.map.baidu.com/direction?${org}destination=${dest}&mode=${mode}&coord_type=bd09ll&output=html&src=${URI_SRC}`
 	}
 }
 
 /**
  * 点击地图卡片 -> 跳转百度地图 App 导航
- * @param {Object} poi { name, address, lng, lat }
+ * @param {Object} poi { name, address, lng, lat } 目的地（BD09ll）
  * @param {String} mode driving|transit|walking|ride
+ * @param {Object|null} origin { name, lng, lat } 出发地（BD09ll）；不传则百度默认从当前位置出发
  */
-export function openBaiduMap(poi, mode = 'driving') {
-	const { scheme, web } = buildDirectionUri(poi, mode)
+export function openBaiduMap(poi, mode = 'driving', origin = null) {
+	const { scheme, web } = buildDirectionUri(poi, mode, origin)
 
 	// #ifdef APP-PLUS
 	// App 端：直接尝试 scheme 唤起；唤起失败（未安装/系统限制）则打开 H5 兜底页

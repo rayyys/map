@@ -20,6 +20,7 @@
 
 		<view class="card-body">
 			<view class="card-info">
+				<text v-if="origin" class="card-route">🚩 {{ origin.name }} 出发</text>
 				<text class="card-title">{{ poi.name }}</text>
 				<text class="card-addr">{{ poi.address }}</text>
 			</view>
@@ -46,7 +47,9 @@ const props = defineProps({
 	poi: { type: Object, required: true },
 	defaultMode: { type: String, default: 'driving' },
 	// 后端 /api/chat 返回的百度静态图 URL（AK 不出服务端）
-	staticMapUrl: { type: String, default: '' }
+	staticMapUrl: { type: String, default: '' },
+	// 出发地 { name, lng, lat }（BD09ll），"从A到B"场景由后端下发；为空则百度默认当前位置出发
+	origin: { type: Object, default: null }
 })
 
 const imgError = ref(false)
@@ -66,7 +69,7 @@ function onMode(key) {
 }
 
 function onJump() {
-	openBaiduMap(props.poi, mode.value)
+	openBaiduMap(props.poi, mode.value, props.origin)
 }
 </script>
 
@@ -126,6 +129,15 @@ function onJump() {
 	display: flex;
 	flex-direction: column;
 	margin-bottom: 16rpx;
+}
+.card-route {
+	font-size: 24rpx;
+	color: #2e6bff;
+	background: #e8f1ff;
+	padding: 6rpx 14rpx;
+	border-radius: 8rpx;
+	margin-bottom: 10rpx;
+	align-self: flex-start;
 }
 .card-title {
 	font-size: 30rpx;

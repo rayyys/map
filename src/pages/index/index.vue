@@ -34,6 +34,7 @@
 							:poi="m.poi"
 							:default-mode="m.mode || 'driving'"
 							:static-map-url="m.staticMapUrl || ''"
+							:origin="m.origin || null"
 						/>
 					</view>
 				</view>
@@ -82,7 +83,7 @@ import { askAI, chunkify } from '@/utils/ai.js'
 const messages = ref([])
 const draft = ref('')
 const thinking = ref(false)
-const chips = ['怎么去故宫', '导航到三里屯太古里', '我想坐公交去颐和园', '帮我规划去杭州西湖']
+const chips = ['怎么去故宫', '从济南到青岛', '我想坐公交去颐和园', '导航到三里屯太古里']
 
 let uid = 0
 
@@ -103,7 +104,7 @@ function reply(question) {
 		.slice(-6)
 		.map(m => ({ role: m.role, content: m.content }))
 
-	askAI(question, history).then(({ text, poi, mode, staticMapUrl, error }) => {
+	askAI(question, history).then(({ text, poi, origin, mode, staticMapUrl, error }) => {
 		thinking.value = false
 		messages.value.push({
 			id: uid++,
@@ -112,6 +113,7 @@ function reply(question) {
 			content: '',
 			typing: true,
 			poi,
+			origin,
 			mode,
 			staticMapUrl
 		})

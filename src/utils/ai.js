@@ -8,7 +8,8 @@ import { API_BASE } from '@/config.js'
  * H5 端（#ifdef H5）：仍请求本地薄后端 server/index.js（npm run server），
  *   用于浏览器开发预览；CLI 项目的 H5 端接 uniCloud 需额外跨域配置，暂不切。
  *
- * 地图卡片是否出现的唯一开关 = 云端模型是否调用 search_poi 工具（"适时嵌入"由模型判断）。
+ * 地图卡片是否出现的唯一开关 = 云端模型是否调用 search_poi / search_route 工具（"适时嵌入"由模型判断）。
+ * search_route 场景额外返回 origin（出发地 BD09 坐标），卡片会标起点并随跳转下发。
  */
 
 // #ifndef H5
@@ -23,7 +24,7 @@ function getChatObj() {
  * 请求一次回复
  * @param {String} question 用户输入
  * @param {Array<{role:'user'|'ai', content:String}>} history 最近几轮对话（用于多轮上下文）
- * @returns {Promise<{ text:String, poi:Object|null, mode:String, staticMapUrl:String, error?:String }>}
+ * @returns {Promise<{ text:String, poi:Object|null, origin:Object|null, mode:String, staticMapUrl:String, error?:String }>}
  */
 export async function askAI(question, history = []) {
 	// #ifdef H5
@@ -37,11 +38,12 @@ export async function askAI(question, history = []) {
 		})
 		const body = res.data || {}
 		if (res.statusCode !== 200) {
-			return { text: '', poi: null, mode: 'driving', staticMapUrl: '', error: body.error || `后端返回 ${res.statusCode}` }
+			return { text: '', poi: null, origin: null, mode: 'driving', staticMapUrl: '', error: body.error || `后端返回 ${res.statusCode}` }
 		}
 		return {
 			text: body.text || '',
 			poi: body.poi || null,
+			origin: body.origin || null,
 			mode: body.mode || 'driving',
 			staticMapUrl: body.staticMapUrl || ''
 		}
@@ -49,6 +51,7 @@ export async function askAI(question, history = []) {
 		return {
 			text: '',
 			poi: null,
+			origin: null,
 			mode: 'driving',
 			staticMapUrl: '',
 			error: '连不上本地后端，请确认已运行 npm run server'
@@ -60,11 +63,12 @@ export async function askAI(question, history = []) {
 	try {
 		const res = await getChatObj().chat(question, history)
 		if (res && res.error) {
-			return { text: '', poi: null, mode: 'driving', staticMapUrl: '', error: res.error }
+			return { text: '', poi: null, origin: null, mode: 'driving', staticMapUrl: '', error: res.error }
 		}
 		return {
 			text: res.text || '',
 			poi: res.poi || null,
+			origin: res.origin || null,
 			mode: res.mode || 'driving',
 			staticMapUrl: res.staticMapUrl || ''
 		}
@@ -72,6 +76,7 @@ export async function askAI(question, history = []) {
 		return {
 			text: '',
 			poi: null,
+			origin: null,
 			mode: 'driving',
 			staticMapUrl: '',
 			error: '云函数调用失败：' + (e.message || e.errMsg || '请检查 uniCloud 服务空间是否关联、chat 云对象是否已上传')

@@ -1,13 +1,15 @@
 /**
  * 薄后端：DeepSeek（意图判定 / Function Calling） + 百度开放平台（POI 检索、静态图）
+ * 仅用于 H5 开发预览（npm run server）；App 端走 uniCloud 云对象
+ * uniCloud-aliyun/cloudfunctions/chat/index.obj.js，两者逻辑保持同步。
  *
  * 链路:
- *   App -> POST /api/chat { question, history }
- *        -> DeepSeek(tools: search_poi)  模型自行判断这句话要不要查地点
- *        -> 命中则调百度地点检索 API 换 BD09 精确坐标
+ *   App/H5 -> POST /api/chat { question, history }
+ *        -> DeepSeek(tools: search_poi / search_route)  模型自行判断意图类型
+ *        -> 命中则调百度地点检索 API 换 BD09 精确坐标（route 为起终点两次检索）
  *        -> 坐标回灌给模型生成自然语言回复
- *        -> 用同一份坐标拼百度静态图 URL
- *        <- 返回 { text, poi, mode, staticMapUrl }
+ *        -> 用同一份坐标拼百度静态图 URL（route 标起终两点）
+ *        <- 返回 { text, poi, origin, mode, staticMapUrl }
  *
  * 密钥（DEEPSEEK_API_KEY / BAIDU_AK）只存在于 server/.env，绝不下发客户端。
  * 零依赖实现，Node 18+ 直接 `node server/index.js`，不需要 npm install。
@@ -39,29 +41,66 @@ const DEFAULT_REGION = process.env.DEFAULT_REGION || '全国'
 const URI_SRC = process.env.URI_SRC || 'demo.mapchat.app'
 
 const SYSTEM_PROMPT = `你是一个移动端出行助手。系统会自动把检索到的地图卡片（含地点名、地址）渲染给用户，你的文字只是补充，必须极简。规则：
-1. 用户表达想去某地/导航/路线/查地点意图时，调用 search_poi 工具；关键词用简洁地点名（去掉"怎么去""导航到"等动词），用户没提城市时填"${DEFAULT_REGION}"。
-2. 一次提问最多调用一次工具；闲聊、知识问答等与地点无关的话不要调用工具。
-3. 文字回复不超过35个字，一两句话，直接给结论，如"已找到故宫博物院，建议开车前往 📍"。禁止复述地址/经纬度/营业时间等卡片已有信息，禁止问出发地，禁止解释推理过程，禁止列点。
-4. 公交/地铁用 transit，步行用 walking，骑行用 ride，其余用 driving。`
+1. 用户想去的单个地点（如"怎么去故宫"）调用 search_poi；关键词用简洁地点名（去掉"怎么去""导航到"等动词），用户没提城市时 city 填"${DEFAULT_REGION}"。
+2. 用户同时给出出发地和目的地（如"从济南到青岛"）调用 search_route；两个关键词都提炼成简洁地名，城市没提就填"${DEFAULT_REGION}"。
+3. 一次提问最多调用一次工具；闲聊、知识问答等与地点无关的话不要调用工具。
+4. 文字回复不超过35个字，一两句话，直接给结论，如"已找到故宫博物院，建议开车前往 📍"或"济南→青岛，建议自驾 📍"。禁止复述地址/经纬度/营业时间等卡片已有信息，禁止解释推理过程，禁止列点。
+5. 公交/地铁用 transit，步行用 walking，骑行用 ride，其余用 driving。`
 
-const TOOLS = [{
-  type: 'function',
-  function: {
-    name: 'search_poi',
-    description: '当用户想去某个地方、问路线/导航/地址时调用，检索该地点的精确坐标。',
-    parameters: {
-      type: 'object',
-      properties: {
-        keyword: { type: 'string', description: '地点检索关键词，如"故宫""三里屯太古里"，不要带动词' },
-        city: { type: 'string', description: `城市名，如"北京""上海"；用户未提及或不确定时填"${DEFAULT_REGION}"` }
-      },
-      required: ['keyword']
+const TOOLS = [
+  {
+    type: 'function',
+    function: {
+      name: 'search_poi',
+      description: '当用户想去某个地方、问路线/导航/地址时调用，检索该地点的精确坐标。',
+      parameters: {
+        type: 'object',
+        properties: {
+          keyword: { type: 'string', description: '地点检索关键词，如"故宫""三里屯太古里"，不要带动词' },
+          city: { type: 'string', description: `城市名，如"北京""上海"；用户未提及或不确定时填"${DEFAULT_REGION}"` }
+        },
+        required: ['keyword']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'search_route',
+      description: '当用户同时说明了出发地和目的地（如"从济南到青岛"）时调用，检索两地的精确坐标。',
+      parameters: {
+        type: 'object',
+        properties: {
+          origin_keyword: { type: 'string', description: '出发地检索关键词，如"济南""趵突泉"' },
+          origin_city: { type: 'string', description: `出发地所在城市，如"山东"或具体城市；不确定填"${DEFAULT_REGION}"` },
+          dest_keyword: { type: 'string', description: '目的地检索关键词，如"青岛"' },
+          dest_city: { type: 'string', description: `目的地所在城市，不确定填"${DEFAULT_REGION}"` }
+        },
+        required: ['origin_keyword', 'dest_keyword']
+      }
     }
   }
-}]
+]
+
+function detectMode(q) {
+  q = q || ''
+  return /公交|地铁/.test(q) ? 'transit'
+    : /步行|走路/.test(q) ? 'walking'
+    : /骑行|骑车/.test(q) ? 'ride' : 'driving'
+}
+
+// 两点间大圆距离（km），用于静态图选 zoom
+function haversineKm(a, b) {
+  const R = 6371, rad = Math.PI / 180
+  const dLat = (b.lat - a.lat) * rad
+  const dLng = (b.lng - a.lng) * rad
+  const s = Math.sin(dLat / 2) * Math.sin(dLat / 2)
+    + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) * Math.sin(dLng / 2)
+  return 2 * R * Math.asin(Math.sqrt(s))
+}
 
 // ---------- DeepSeek ----------
-async function chatOnce(messages, toolChoice) {
+async function chatOnce(messages) {
   const res = await fetch(`${DEEPSEEK_BASE}/chat/completions`, {
     method: 'POST',
     headers: {
@@ -72,7 +111,7 @@ async function chatOnce(messages, toolChoice) {
       model: DEEPSEEK_MODEL,
       messages,
       tools: TOOLS,
-      tool_choice: toolChoice || 'auto',
+      tool_choice: 'auto',
       temperature: 0.7,
       max_tokens: 150
     }),
@@ -96,30 +135,33 @@ async function chatOnce(messages, toolChoice) {
 
 // ---------- 百度地点检索（拿 BD09 坐标） ----------
 async function searchBaiduPoi(keyword, city) {
-  if (!BAIDU_AK) return { found: false, region: city || DEFAULT_REGION, keyword, reason: '服务端未配置百度AK，无法检索地点' }
+  if (!BAIDU_AK) return { found: false, region: city || DEFAULT_REGION, keyword, reason: '未配置百度AK' }
+  if (!keyword || !String(keyword).trim()) return { found: false, region: city || DEFAULT_REGION, keyword, reason: '检索词为空' }
   const region = city && city.trim() ? city.trim() : DEFAULT_REGION
   const q = new URLSearchParams({
-    query: keyword,
+    query: String(keyword).trim(),
     region,
     output: 'json',
     ak: BAIDU_AK,
     scope: 2,
     page_size: 5
   })
-  const res = await fetch(`https://api.map.baidu.com/place/v2/search?${q}`, {
-    signal: AbortSignal.timeout(10000)
-  })
-  const data = await res.json()
+  let data
+  try {
+    const res = await fetch(`https://api.map.baidu.com/place/v2/search?${q}`, { signal: AbortSignal.timeout(10000) })
+    data = await res.json()
+  } catch (e) {
+    return { found: false, region, keyword, reason: '百度检索请求失败' }
+  }
   if (data.status !== 0) {
     const hint = {
-      10: 'AK 参数无效',
-      20: '服务被禁用或未开通「地点检索」权限',
+      20: '服务未开通或 AK 被禁用',
       210: 'IP 白名单校验失败（把 server 出口 IP 加白名单，或该 AK 关闭白名单）',
       240: 'SN 校验失败（该 AK 开了签名校验，需关或用 SK 签名）',
       302: '该 AK 没有开通地点检索 API 权限',
       401: '超出日配额'
     }[data.status] || data.message || ''
-    throw new Error(`百度地点检索失败 status=${data.status} ${hint}`)
+    return { found: false, region, keyword, reason: `百度错误${data.status} ${hint}` }
   }
   const results = data.results || []
   if (!results.length) return { found: false, region, keyword }
@@ -129,7 +171,6 @@ async function searchBaiduPoi(keyword, city) {
     region,
     keyword,
     count: results.length,
-    candidates: results.slice(0, 3).map(r => `${r.name}（${r.address || r.location?.lng + ',' + r.location?.lat}）`),
     poi: {
       name: top.name,
       address: top.address || '',
@@ -142,13 +183,22 @@ async function searchBaiduPoi(keyword, city) {
   }
 }
 
-// ---------- 百度静态图（同样用服务端 AK 拼 URL，客户端不需要持有 AK） ----------
-// scale=2 高清档物理像素 = width×2，上限 1024，故 width/height 不得超过 512
-function buildStaticMapUrl(poi) {
-  if (!BAIDU_AK || !poi) return ''
-  return `https://api.map.baidu.com/staticimage/v2?ak=${BAIDU_AK}`
-    + `&center=${poi.lng},${poi.lat}&markers=${poi.lng},${poi.lat}&markerStyles=l,A,0xE60A0A`
-    + `&zoom=15&width=480&height=210&scale=2`
+// ---------- 百度静态图（服务端 AK 拼 URL，客户端不持有 AK） ----------
+// scale=2 高清档物理像素 = width×2，上限 1024，故宽高不得超过 512
+function buildStaticMapUrl(origin, dest) {
+  if (!BAIDU_AK || !dest) return ''
+  const head = `https://api.map.baidu.com/staticimage/v2?ak=${BAIDU_AK}`
+  if (!origin) {
+    return `${head}&center=${dest.lng},${dest.lat}&markers=${dest.lng},${dest.lat}&markerStyles=l,A,0xE60A0A&zoom=15&width=480&height=210&scale=2`
+  }
+  // 起终点两个标：起点蓝、终点红，中心取中点，zoom 按实际距离分档
+  const centerLng = ((origin.lng + dest.lng) / 2).toFixed(5)
+  const centerLat = ((origin.lat + dest.lat) / 2).toFixed(5)
+  const d = haversineKm(origin, dest)
+  const zoom = d > 150 ? 7 : d > 50 ? 9 : d > 15 ? 11 : d > 5 ? 12 : 14
+  const markers = encodeURIComponent(`${origin.lng},${origin.lat}|${dest.lng},${dest.lat}`)
+  const styles = encodeURIComponent('l,A,0x2E6BFF|l,A,0xE60A0A')
+  return `${head}&center=${centerLng},${centerLat}&markers=${markers}&markerStyles=${styles}&zoom=${zoom}&width=480&height=210&scale=2`
 }
 
 // ---------- 主流程 ----------
@@ -164,53 +214,65 @@ async function runChat(question, history) {
   let msg = await chatOnce(messages)
   const calls = msg.tool_calls || []
   let poi = null
-  let mode = 'driving'
+  let origin = null
   let note = ''
+  const mode = detectMode(question)
 
   if (calls.length) {
-    const args = JSON.parse(calls[0].function.arguments || '{}')
-    const m = (question || '').match(/公交|地铁/) ? 'transit'
-      : /步行|走路/.test(question || '') ? 'walking'
-      : /骑行|骑车/.test(question || '') ? 'ride' : 'driving'
-    mode = m
+    messages.push(msg)
+    // 最多消化两次工具调用（search_route 内部会做两次百度检索）
+    for (const call of calls.slice(0, 2)) {
+      const fname = call.function.name
+      let args = {}
+      try { args = JSON.parse(call.function.arguments || '{}') } catch { args = {} }
 
-    const hit = await searchBaiduPoi(args.keyword || question, args.city)
-    if (hit.found) {
-      poi = hit.poi
-      messages.push(msg)
-      messages.push({
-        role: 'tool',
-        tool_call_id: calls[0].id,
-        content: JSON.stringify({
-          命中数量: hit.count,
-          检索城市: hit.region,
-          地点: poi.name,
-          地址: poi.address,
-          经纬度_bd09: `${poi.lng},${poi.lat}`
+      if (fname === 'search_route') {
+        const o = await searchBaiduPoi(args.origin_keyword, args.origin_city)
+        const d = await searchBaiduPoi(args.dest_keyword || question, args.dest_city)
+        if (d.found) poi = d.poi
+        if (o.found) origin = o.poi
+        if (!d.found && !o.found) note = o.reason || d.reason || '起终点都未检索到'
+        else if (!d.found) note = d.reason || `目的地「${d.keyword}」未检索到`
+        else if (!o.found) note = o.reason || `出发地「${o.keyword}」未检索到`
+        messages.push({
+          role: 'tool',
+          tool_call_id: call.id,
+          content: JSON.stringify({
+            出发地: o.found ? { 名称: o.poi.name, 城市: o.poi.city, 地址: o.poi.address, 坐标_bd09: `${o.poi.lng},${o.poi.lat}` } : { 未找到: true, 检索词: o.keyword, 原因: o.reason || '无结果' },
+            目的地: d.found ? { 名称: d.poi.name, 城市: d.poi.city, 地址: d.poi.address, 坐标_bd09: `${d.poi.lng},${d.poi.lat}` } : { 未找到: true, 检索词: d.keyword, 原因: d.reason || '无结果' }
+          })
         })
-      })
-      const second = await chatOnce(messages)
-      msg = { ...msg, ...second, tool_calls: undefined }
-    } else {
-      // 检索失败（AK 未配/权限/0 结果）也回灌给模型，让它给用户一句得体的解释
-      note = hit.reason || (!BAIDU_AK ? '服务端未配置百度AK，暂时无法检索地点' : `在「${hit.region}」没检索到「${hit.keyword}」`)
-      messages.push(msg)
-      messages.push({
-        role: 'tool',
-        tool_call_id: calls[0].id,
-        content: JSON.stringify({ found: false, 检索城市: hit.region, 检索词: hit.keyword, 原因: note })
-      })
-      const second = await chatOnce(messages)
-      msg = { ...msg, ...second, tool_calls: undefined }
+      } else {
+        // search_poi（默认走这里）
+        const hit = await searchBaiduPoi(args.keyword || question, args.city)
+        if (hit.found) poi = hit.poi
+        else note = hit.reason || `在「${hit.region}」没检索到「${hit.keyword}」`
+        messages.push({
+          role: 'tool',
+          tool_call_id: call.id,
+          content: hit.found
+            ? JSON.stringify({ 命中数量: hit.count, 检索城市: hit.region, 地点: poi.name, 地址: poi.address, 经纬度_bd09: `${poi.lng},${poi.lat}` })
+            : JSON.stringify({ found: false, 检索城市: hit.region, 检索词: hit.keyword, 原因: note })
+        })
+      }
     }
+    const second = await chatOnce(messages)
+    msg = { ...msg, ...second, tool_calls: undefined }
   }
 
-  const text = (msg.content || '').trim() || (poi ? `已为你找到「${poi.name}」📍` : '我在这儿，想去哪儿随时问我～')
+  let text = (msg.content || '').trim()
+  if (!text) {
+    if (poi && origin) text = `已规划${origin.name}→${poi.name}，建议${{ transit: '乘公交', walking: '步行', ride: '骑行', driving: '自驾' }[mode]} 📍`
+    else if (poi) text = `已找到「${poi.name}」📍`
+    else text = note || '我在这儿，想去哪儿随时问我～'
+  }
   return {
-    text: poi && !msg.content ? `${text}\n${poi.address}` : text,
+    text,
     poi,
+    origin,
     mode,
-    staticMapUrl: buildStaticMapUrl(poi),
+    staticMapUrl: buildStaticMapUrl(origin, poi),
+    uriSrc: URI_SRC,
     note
   }
 }
@@ -255,8 +317,8 @@ const server = http.createServer((req, res) => {
     const t0 = Date.now()
     try {
       const data = await runChat(question, payload.history)
-      send(res, 200, { ...data, uriSrc: URI_SRC, elapsedMs: Date.now() - t0 })
-      console.log(`[chat] ${question} -> poi=${data.poi ? data.poi.name : 'null'} ${Date.now() - t0}ms`)
+      send(res, 200, { ...data, elapsedMs: Date.now() - t0 })
+      console.log(`[chat] ${question} -> poi=${data.poi ? data.poi.name : 'null'} origin=${data.origin ? data.origin.name : 'null'} ${Date.now() - t0}ms`)
     } catch (e) {
       const msg = e.name === 'TimeoutError' ? '上游接口超时' : (e.message || '服务异常')
       send(res, 502, { error: msg })
@@ -273,7 +335,7 @@ server.listen(PORT, '0.0.0.0', () => {
     }
   }
   console.log(`薄后端已启动  http://localhost:${PORT}`)
-  console.log('手机真机（同一 WiFi）请把 API_BASE 改成下面之一：')
+  console.log('H5 真机调试（同一 WiFi）请把 API_BASE 改成下面之一：')
   ips.forEach(ip => console.log(`    http://${ip}:${PORT}`))
   console.log(`DeepSeek Key: ${DEEPSEEK_API_KEY ? '已配置' : '未配置'}   百度 AK: ${BAIDU_AK ? '已配置' : '未配置'}`)
 })
