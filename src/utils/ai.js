@@ -15,7 +15,9 @@ import { API_BASE } from '@/config.js'
 // #ifndef H5
 let chatObj = null
 function getChatObj() {
-	if (!chatObj) chatObj = uniCloud.importObject('chat')
+	// customUI: true 关闭 uniCloud 客户端 SDK 自带的统一 UI（App 端默认弹大 loading/错误弹框），
+	// 等待态由页面自身的“思考中”气泡呈现，错误由 ai.js 捕获后写入聊天气泡
+	if (!chatObj) chatObj = uniCloud.importObject('chat', { customUI: true })
 	return chatObj
 }
 // #endif
