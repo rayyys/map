@@ -1,0 +1,14 @@
+{
+  "name": "mapchat-server",
+  "private": true,
+  "version": "1.0.0",
+  "type": "commonjs",
+  "description": "薄后端：转发 DeepSeek 与百度开放平台，密钥不下发客户端",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
