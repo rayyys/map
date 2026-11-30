@@ -31,6 +31,63 @@
 			<view class="btn" @click="showSheet"><text>uni.showActionSheet</text></view>
 			<text v-for="(it, i) in sheetItems" :key="'s' + i" class="url">{{ i + 1 }}. {{ it }}</text>
 		</view>
+
+		<view class="sec">
+			<text class="sec-title">④ 真实体量 md 表格下钻（T4.1 / T5.6）</text>
+			<text class="tip">数据源：src/mock/weekly-report.md（`node scripts/gen-mock-doc.mjs` 生成，{{ docStats.rows }} 数据行 / {{ docStats.tables }} 张表，每张主表 100+ 行）。非后端真实产出。点行下一层，点面包屑回层 —— 全程零请求。</text>
+			<view class="btns">
+				<view class="btn sm" @click="runDrillSpec"><text>小样例断言</text></view>
+				<view class="btn sm" @click="runBigSpec"><text>大文档断言</text></view>
+			</view>
+			<view v-for="(r, i) in drillResults" :key="'d' + i" class="row" :class="rowClass(r)">
+				<text class="mark">{{ r.pass === null ? '·' : (r.pass ? '✓' : '✗') }}</text>
+				<view class="row-txt">
+					<text class="row-name">{{ r.name }}</text>
+					<text class="row-detail">{{ r.detail }}</text>
+				</view>
+			</view>
+			<text v-if="drillSummary" class="summary">{{ drillSummary }}</text>
+
+			<!-- 体量与性能：真实体量下要盯的不是“能不能下钻”，是这几个数 -->
+			<view class="metric">
+				<text class="metric-i">全量解析 {{ parseMs }}ms</text>
+				<text class="metric-i">本层 {{ curTable.rows.length }} 行</text>
+				<text class="metric-i">{{ curEntities }} 个实体</text>
+				<text v-if="curPeriods" class="metric-i">{{ curPeriods }} 个周次</text>
+				<text class="metric-i">节点 ≈ {{ nodeCount }}</text>
+			</view>
+
+			<!-- 面包屑：md 里不会给，前端自己维护 -->
+			<view class="crumb">
+				<text v-for="(c, i) in crumbs" :key="'c' + i" class="crumb-item" @click="goCrumb(i)">
+					{{ c }}{{ i < crumbs.length - 1 ? ' ›' : '' }}
+				</text>
+			</view>
+
+			<!-- 当前层表格：用 v-for 组件树渲染，不用 rich-text（里面绑不了点击） -->
+			<view class="tbl">
+				<view class="tr th">
+					<text v-for="(col, ci) in curTable.columns" :key="'h' + ci" class="td" :class="'al-' + curTable.aligns[ci]">{{ col }}</text>
+				</view>
+				<view
+					v-for="(row, ri) in visibleRows"
+					:key="'r' + ri"
+					class="tr"
+					:class="{ drillable: rowDrillable(row[0]) }"
+					@click="onRow(row)"
+				>
+					<text v-for="(cell, ci) in row" :key="'c' + ci" class="td" :class="'al-' + curTable.aligns[ci]">
+						{{ ci === 0 ? (rowDrillable(cell) ? '› ' : '  ') + cell : cell }}
+					</text>
+				</view>
+			</view>
+			<!-- 分页：实测单层最多 1008 个节点，整表 v-for 在 App 端会卡 -->
+			<view v-if="remain > 0" class="btn" @click="loadMore">
+				<text>继续显示（还有 {{ remain }} 行未渲染）</text>
+			</view>
+			<text class="tip">列agg：{{ aggText }}</text>
+			<text v-if="drillMsg" class="summary">{{ drillMsg }}</text>
+		</view>
 	</view>
 </template>
 
@@ -40,9 +97,14 @@
  * 目的：把「只有前端能验证的事实」跑成可截图的证据（docs/todo-v3.md 阶段 1、2）。
  * 现有 chat 链路与 mapJump.js 不受本页影响。
  */
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import { run as runSpecFn } from '@/utils/__tests__/transform.spec.js'
+import { run as runDrillSpecFn } from '@/utils/__tests__/drill.spec.js'
+import { run as runBigSpecFn } from '@/utils/__tests__/bigdoc.spec.js'
 import { PROVIDERS, buildSheetItems } from '@/utils/providers.js'
+import { parse } from '@/utils/mdparse.js'
+import { createDrill, distinctEntities } from '@/utils/drill.js'
+import { WEEKLY_REPORT_MD } from '@/mock/weekly-report.js'
 
 /** 测试 POI：BD09 坐标，正式链路由后端下发，这里手填一个杭州样本即可 */
 const TEST_POI = { name: '杭州西湖', lng: 120.155, lat: 30.246 }
@@ -54,6 +116,57 @@ const specResults = ref([])
 const specSummary = ref('')
 const urls = ref({})
 const sheetItems = ref(buildSheetItems('baidu'))
+
+// ---- ④ 下钻区状态 ----
+// drill 实例内含 Map 与循环引用，故意**不进 reactive**，只把要渲染的两样东西拷进 ref。
+// 这跟 uni-app 里踩过的坑有关：把带 Map 的对象交给 Proxy 包裹，get 会丢失 this 绑定。
+const tParse = Date.now()
+const parsedBig = parse(WEEKLY_REPORT_MD)
+const parseMs = ref(Date.now() - tParse) // 实测：188KB / 3533 行 个位数 ms
+const drill = createDrill(parsedBig)
+const docStats = {
+	rows: parsedBig.blocks.filter((b) => b.type === 'table').reduce((a, b) => a + b.table.rows.length, 0),
+	tables: parsedBig.blocks.filter((b) => b.type === 'table').length,
+	sections: parsedBig.sections.length
+}
+const drillResults = ref([])
+const drillSummary = ref('')
+const crumbs = ref(drill.breadcrumb())
+const curTable = ref(drill.current().table)
+const aggText = ref('')
+const drillMsg = ref('')
+
+/**
+ * 分页上限。真实体量下每层 100+ 行 × 7 列 ≈ 800–1000 个节点，
+ * 整表直接 v-for 在 App 端（webview）会造成明显掉帧，小程序端 setData 体积也会撑爆。
+ * 真实项目里该上 scroll-view + 虚拟列表；这里先做最简分页，把问题暴露出来。
+ */
+const PAGE = 30
+const limit = ref(PAGE)
+const visibleRows = computed(() => curTable.value.rows.slice(0, limit.value))
+const remain = computed(() => Math.max(0, curTable.value.rows.length - limit.value))
+const curEntities = computed(() => distinctEntities(curTable.value).length)
+const curPeriods = computed(() => {
+	const ci = curTable.value.columns.indexOf('周次')
+	if (ci < 0) return 0
+	return new Set(curTable.value.rows.map((r) => r[ci])).size
+})
+const nodeCount = computed(
+	() => (Math.min(visibleRows.value.length, curTable.value.rows.length) + 1) * curTable.value.columns.length
+)
+
+function loadMore() {
+	limit.value += PAGE
+}
+
+function syncDrill() {
+	const cur = drill.current()
+	crumbs.value = drill.breadcrumb()
+	curTable.value = cur.table
+	aggText.value = cur.table.agg.map((a) => `${a.name}:${a.agg}`).join('  ')
+	limit.value = PAGE // 换层就重置分页，别把上一层的滚动位置带过来
+}
+syncDrill()
 
 function rowClass(r) {
 	return r.pass === null ? 'pending' : (r.pass ? 'pass' : 'fail')
@@ -116,6 +229,76 @@ function showSheet() {
 			// 用户取消必须静默，不弹错误（T2.4 验收第 4 条）
 		}
 	})
+}
+
+/* ---------------- ④ 下钻交互 ---------------- */
+
+/** 两套断言共用一个渲染入口，差别只在跑哪个 spec 与标题 */
+function execSpec(label, fn) {
+	try {
+		drillResults.value = fn()
+	} catch (e) {
+		drillResults.value = [{ name: '断言集抛出异常', pass: false, detail: e.message }]
+		drillSummary.value = ''
+		return
+	}
+	const pass = drillResults.value.filter(r => r.pass === true).length
+	const fail = drillResults.value.filter(r => r.pass === false).length
+	const pending = drillResults.value.filter(r => r.pass === null).length
+	drillSummary.value = `${label}：通过 ${pass} / 失败 ${fail} / 待补 ${pending}`
+}
+
+function runDrillSpec() {
+	execSpec('小样例断言（drillDoc.js）', runDrillSpecFn)
+}
+
+function runBigSpec() {
+	execSpec('大文档断言（weekly-report.md）', runBigSpecFn)
+}
+
+/**
+ * 首列有没有下一层 —— 决定要不要画「›」（T5.6：可下钻行要有视觉区分）
+ * 注意 drill.childOf 是纯查找，不会改状态，所以能放心在 v-for 里反复调。
+ */
+function rowDrillable(label) {
+	return !!drill.childOf(label)
+}
+
+const FAIL_TEXT = {
+	empty_label: '这一行首列是空的，没有可匹配的层级名',
+	no_child: '这一层在文档里没有更细的表',
+	self_loop: '该行指向的就是当前层，已阻止',
+	loop: '该层已在下钻路径里，阻止回环'
+}
+
+function onRow(row) {
+	const label = row && row[0]
+	// 真实体量下第二列通常是周期（周次）。把它作为上下文传进去：
+	// 只能用于展示，**不参与子层定位**（标题里没有周期信息）—— 这就是大文档暴露出的新坑。
+	const pci = curTable.value.columns.indexOf('周次')
+	const ctx = pci >= 0 && row[pci] ? { period: row[pci] } : null
+	const periods = curPeriods.value
+	const r = drill.enter(label, ctx)
+	if (r.ok) {
+		const hit = drill.current()
+		// 归一化命中要明说：这是妥协而不是正确，需求方有权知道这次是「猜」上的
+		drillMsg.value =
+			`已进入「${hit.section.title}」` +
+			(hit.matchedBy === 'normalized'
+				? `（行标签「${label}」与标题不完全相同，靠归一化对上）`
+				: '（精确命中标题）') +
+			(ctx ? `｜你点的是 ${ctx.period}，但下一层仍带着全部 ${periods} 个周次 —— 周期维度在本模型下会丢失` : '')
+	} else {
+		// 失败路径也必须给反馈 —— 静默无反应会被当成「功能坏了」
+		drillMsg.value = `${FAIL_TEXT[r.reason] || r.reason}（行「${label || '空'}」，仍停在「${drill.current().section.title}」）`
+	}
+	syncDrill()
+}
+
+function goCrumb(i) {
+	drill.popTo(i)
+	drillMsg.value = `回到「${drill.current().section.title}」——数据仍在内存里，零请求`
+	syncDrill()
 }
 </script>
 
@@ -219,5 +402,80 @@ function showSheet() {
 	border-radius: 8rpx;
 	word-break: break-all;
 	margin-bottom: 8rpx;
+}
+
+/* ---- ④ 下钻表格 ---- */
+.metric {
+	display: flex;
+	flex-wrap: wrap;
+	margin-bottom: 8rpx;
+}
+.metric-i {
+	font-size: 20rpx;
+	color: #666;
+	background: #f2f4f7;
+	border-radius: 6rpx;
+	padding: 6rpx 12rpx;
+	margin: 0 8rpx 8rpx 0;
+}
+.crumb {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	background: #f2f6ff;
+	border-radius: 8rpx;
+	padding: 12rpx 16rpx;
+	margin-bottom: 12rpx;
+}
+.crumb-item {
+	font-size: 24rpx;
+	color: #2e6bff;
+}
+.tbl {
+	border: 1rpx solid #e5e7eb;
+	border-radius: 8rpx;
+	overflow: hidden;
+}
+.tr {
+	display: flex;
+	padding: 14rpx 10rpx;
+	border-bottom: 1rpx solid #eef0f3;
+}
+.tr:last-child {
+	border-bottom: none;
+}
+.tr.th {
+	background: #fafbfc;
+}
+.tr.th .td {
+	font-weight: 600;
+	color: #555;
+}
+/* 有下一层的行：背景提示 + 前面模板里已经加了「›」前缀 */
+.tr.drillable {
+	background: #fffdf3;
+}
+.tr.drillable .td {
+	color: #1a1a1a;
+}
+.td {
+	flex: 1;
+	font-size: 22rpx;
+	color: #333;
+	word-break: break-all;
+	padding-right: 8rpx;
+}
+/* 首列是维度名，通常最长，给它多一点宽度 */
+.td:first-child {
+	flex: 1.5;
+}
+.al-left {
+	text-align: left;
+}
+.al-right {
+	text-align: right;
+}
+.al-center {
+	text-align: center;
 }
 </style>
