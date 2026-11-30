@@ -9,6 +9,7 @@
     "check:transform": "node --experimental-default-type=module scripts/check.mjs transform",
     "check:drill": "node --experimental-default-type=module scripts/check.mjs drill",
     "check:bigdoc": "node --experimental-default-type=module scripts/check.mjs bigdoc",
+    "check:port": "node --experimental-default-type=module scripts/check-port.mjs",
     "gen:mockdoc": "node scripts/gen-mock-doc.mjs",
     "dev:h5:ssr": "uni --ssr",
     "dev:mp-alipay": "uni -p mp-alipay",

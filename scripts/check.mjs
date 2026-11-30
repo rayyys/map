@@ -6,6 +6,11 @@
  *   npm run check:bigdoc   跑 3533 行真实体量那份
  *   npm run check:transform 只跑坐标转换
  *
+ * 另有 `npm run check:port`（`scripts/check-port.mjs`）—— 它不验“逻辑对不对”，
+ * 而验“该搬的东西有没有搬漏”（纯函数没被污染、锚定还在、归一化还在）。
+ * 两者互补：本脚本的 94 条对某些变异是瞎的（实测：删掉 inferAgg 的文本列名黑名单
+ * 后本脚本全绿），具体见 docs/porting-checklist.md 第 5 节。
+ *
  * 退出码：有失败项即 1，方便将来挂 CI 或 pre-push hook。
  *
  * 为什么要脚本而不是只在 lab 页点按钮：改一行代码要切浏览器刷新很慢，
