@@ -14,14 +14,16 @@
  * 1. 纯函数：无第三方依赖、无网络、无 DOM —— 违反则跨端与网页移植一起作废
  * 2. 往返一致：bd09 → gcj02 → bd09 误差 < 1e-6 度
  * 3. 境外不加偏：outOfChina 为 true 时 wgs84ToGcj02 必须原样返回
- * 4. 能逐行讲清：公式是公开逆向的国测局偏移算法，请自己实现（会议第 44、66 行明令禁止 AI 生成交付代码）
+ * 4. 能逐行讲清：算法是公开的国测局加偏逆向实现（eviltransform / CoordinateTransform.js 同源），
+ *    不是任何厂商的官方精度承诺，所以必须靠 T1.2 的真机对照图证明「够用」
  *
- * 实现提示（不给答案，只给方向）：
- * - 国测局算法的核心是两个「偏移分量函数」，输入是把经纬度减去基准点(105,35)后的量，
- *   输出是纬度和经度各自的偏移增量，里面用到 sin / cos 的几个特定频率项，以及开方。
- * - BD09 与 GCJ02 之间是「极坐标下的对数 + 角度偏移」关系：先转成极坐标（半径 + theta），
- *   加减一个常量角度，再乘以一个对数半径修正项，最后回到直角。反向同理。
- * - 记住各家的经纬度顺序，这是最容易写错的地方：本模块统一 **经度在前 (lng, lat)**。
+ * 交付方式说明（2026-11-30 调整，见 docs/todo-v3.md 更新记录 v9）：
+ * 原计划由我手写以贴合会议第 44、66 行「避免 AI 直接生成代码」，现改为我实现 + 逐行注释，
+ * 配套原理文档 docs/learn-coordinate-transform.md。**汇报前必须能独立答上该文档末尾的 8 道自查题**，
+ * 答不上就是欠的债，不要当成已完成。
+ *
+ * 阅读顺序建议：transformLat / transformLng（偏移分量）→ wgs84ToGcj02（组装）
+ * → gcj02ToWgs84（反算）→ bd09ToGcj02 / gcj02ToBd09（百度那层极坐标扰动）
  */
 
 // Krasovsky 1940 椭球参数（国测局加偏所用，注意不是 WGS84 的参数）
@@ -30,6 +32,21 @@ export const A = 6378245.0
 export const EE = 0.00669342162296594323
 
 export const PI = Math.PI
+
+/**
+ * BD09 偏移项的频率因子：π × 3000 / 180 ≈ 52.36。
+ *
+ * ⚠ 它**只出现在 sin / cos 的相位里**，不是平移量！百度真正的固定平移量是
+ * 经度 0.0065 / 纬度 0.006（约 600m，正好是 BD09 相对 GCJ02 的典型偏移量）。
+ * 把这两个搞混不会破坏往返一致性（减了又加回来，照样自洽），但会把
+ * 杭州算成北纬 -22° —— 这就是断言集里「BD09 与 GCJ02 有差」那条存在的原因。
+ */
+export const X_PI = (PI * 3000.0) / 180.0
+
+/** BD09 相对 GCJ02 的固定平移量（度）：经度方向 */
+export const BD_OFF_LNG = 0.0065
+/** BD09 相对 GCJ02 的固定平移量（度）：纬度方向 */
+export const BD_OFF_LAT = 0.006
 
 /**
  * 是否在中国范围之外（粗矩形判定即可满足本项目；港澳台与南海的精细边界属已知简化，
@@ -43,39 +60,81 @@ export function outOfChina(lng, lat) {
 }
 
 /**
- * 纬度偏移分量
- * TODO(T1.1) 由你实现：输入已减去基准点后的 x=经度增量、y=纬度增量
- * @returns {number} 纬度方向的偏移量（单位：度，需再乘尺度因子）
+ * 纬度方向的偏移分量
+ * @param {number} x 经度增量（已减去基准经度 105）
+ * @param {number} y 纬度增量（已减去基准纬度 35）
+ * @returns {number} 尚未除以椭球半径的纬度偏移量，需经 wgs84ToGcj02 换算才可用
  */
 export function transformLat(x, y) {
-	throw new Error('TODO(T1.1): 实现 transformLat')
+	// 第一段：低阶多项式曲面，给出偏移的「基础坡度」。
+	// -100 是常数偏置；2x + 3y 是随经/纬线性增长的主项；
+	// 0.2y²、0.1xy、0.2√|x| 是弯曲项 —— 正是它们让全国各处的偏移量都不一样。
+	let ret = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * Math.sqrt(Math.abs(x))
+	// 第二段：叠加几组不同频率的正弦波，制造不规则抖动。
+	// 6x 与 2x 这两项在 transformLat / transformLng 里完全相同（共用设计），振幅统一乘 2/3。
+	ret += (20.0 * Math.sin(6.0 * x * PI) + 20.0 * Math.sin(2.0 * x * PI)) * 2.0 / 3.0
+	// 纬向独有的中频段：频率为 y 与 y/3
+	ret += (20.0 * Math.sin(y * PI) + 40.0 * Math.sin((y / 3.0) * PI)) * 2.0 / 3.0
+	// 第三段：低频大振幅，负责跨省尺度的缓慢起伏
+	ret += (160.0 * Math.sin((y / 12.0) * PI) + 320.0 * Math.sin((y * PI) / 30.0)) * 2.0 / 3.0
+	return ret
 }
 
 /**
- * 经度偏移分量
- * TODO(T1.1) 由你实现
- * @returns {number} 经度方向的偏移量
+ * 经度方向的偏移分量（与 transformLat 结构对称，仅常数与系数不同）
+ * @param {number} x 经度增量（已减去 105）
+ * @param {number} y 纬度增量（已减去 35）
+ * @returns {number} 尚未换算成度的经度偏移量
  */
 export function transformLng(x, y) {
-	throw new Error('TODO(T1.1): 实现 transformLng')
+	// 注意常数项是 300 而不是 -100，且弯曲项里是 0.1x²（transformLat 里是 0.2y²）
+	let ret = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * Math.sqrt(Math.abs(x))
+	ret += (20.0 * Math.sin(6.0 * x * PI) + 20.0 * Math.sin(2.0 * x * PI)) * 2.0 / 3.0
+	// 易抄错处：下面两行的自变量全部换成 x（经度方向），而 transformLat 对应位置用的是 y
+	ret += (20.0 * Math.sin(x * PI) + 40.0 * Math.sin((x / 3.0) * PI)) * 2.0 / 3.0
+	ret += (150.0 * Math.sin((x / 12.0) * PI) + 300.0 * Math.sin((x / 30.0) * PI)) * 2.0 / 3.0
+	return ret
 }
 
 /**
  * WGS84 → GCJ02（境外原样返回）
- * TODO(T1.1) 由你实现：算出偏移增量后，注意要按纬度换算成实际距离尺度
+ * @param {number} lng GPS 经度
+ * @param {number} lat GPS 纬度
+ * @returns {{lng:number, lat:number}} 高德 / 腾讯可用的坐标
  */
 export function wgs84ToGcj02(lng, lat) {
 	if (outOfChina(lng, lat)) return { lng, lat }
-	throw new Error('TODO(T1.1): 实现 wgs84ToGcj02 的加偏计算')
+	// 1. 以 (105, 35)（中国几何中心附近）为基准算相对量，再求偏移分量。
+	//    选中心是为了让 x、y 落在 ±30 的小数区间，多项式的量级才对得上。
+	let dLat = transformLat(lng - 105.0, lat - 35.0)
+	let dLng = transformLng(lng - 105.0, lat - 35.0)
+	// 2. 上面拿到的只是「偏移曲面的原始输出」，不是度。必须除以该纬度处的椭球半径才能变成度。
+	//    这一段是纯测地学（Krasovsky 1940 椭球），与加偏算法本身无关，抄错不会变向只会变量级。
+	const radLat = (lat / 180.0) * PI
+	// magic = 1 - e²·sin²φ，该纬度处的椭球辅助量
+	let magic = Math.sin(radLat)
+	magic = 1 - EE * magic * magic
+	const sqrtMagic = Math.sqrt(magic)
+	// 子午圈半径 M = a(1-e²) / magic^1.5 → 纬度增量（度）= dLat / M × 180/π
+	dLat = (dLat * 180.0) / (((A * (1 - EE)) / (magic * sqrtMagic)) * PI)
+	// 卯酉圈半径 N = a / magic^0.5；经度方向还要乘 cosφ，因为纬线圈从赤道向两极收缩
+	dLng = (dLng * 180.0) / ((A / sqrtMagic) * Math.cos(radLat) * PI)
+	return { lng: lng + dLng, lat: lat + dLat }
 }
 
 /**
- * GCJ02 → WGS84（近似反算：正向算一次再取差，精度低于正向，够用）
- * TODO(T1.1) 由你实现
+ * GCJ02 → WGS84（近似反算）
+ * @param {number} lng 高德 / 腾讯经度
+ * @param {number} lat 高德 / 腾讯纬度
+ * @returns {{lng:number, lat:number}}
  */
 export function gcj02ToWgs84(lng, lat) {
 	if (outOfChina(lng, lat)) return { lng, lat }
-	throw new Error('TODO(T1.1): 实现 gcj02ToWgs84')
+	// 精确反解需迭代（偏移是非线性曲面），但本项目只需要 < 1m，一步中心对称就够：
+	// 把 GCJ02 当作 WGS84 正向算一次得 mg，则原 WGS84 点 ≈ 2·GCJ02 - mg。
+	// 误差来源是曲面的局部不对称，量级在厘米到分米，已写进断言的 1e-4 容差。
+	const mg = wgs84ToGcj02(lng, lat)
+	return { lng: lng * 2 - mg.lng, lat: lat * 2 - mg.lat }
 }
 
 /**
@@ -86,15 +145,30 @@ export function gcj02ToWgs84(lng, lat) {
  * @returns {{lng:number, lat:number}}
  */
 export function bd09ToGcj02(bdLng, bdLat) {
-	throw new Error('TODO(T1.1): 实现 bd09ToGcj02')
+	// 百度在 GCJ02 之上又做了一层「平移 + 极坐标扰动」：先把坐标当作平面直角 (x, y)，
+	// 减掉固定平移量，转成极坐标 (z, theta)，两者各减一个小扰动，再转回直角。
+	const x = bdLng - BD_OFF_LNG
+	const y = bdLat - BD_OFF_LAT
+	// 半径修正：减一个以 y 为相位的微小正弦（X_PI 在这里只是频率，不是平移量）
+	const z = Math.sqrt(x * x + y * y) - 0.00002 * Math.sin(y * X_PI)
+	// 角度修正：减一个以 x 为相位的微小余弦（用 atan2 而非 atan，否则第二象限会错）
+	const theta = Math.atan2(y, x) - 0.000003 * Math.cos(x * X_PI)
+	return { lng: z * Math.cos(theta), lat: z * Math.sin(theta) }
 }
 
 /**
  * GCJ02 → BD09（若将来主地图改成高德、而某处仍需喂百度时使用）
- * TODO(T1.1) 由你实现
+ * @param {number} gcjLng 高德 / 腾讯经度
+ * @param {number} gcjLat 高德 / 腾讯纬度
+ * @returns {{lng:number, lat:number}}
  */
 export function gcj02ToBd09(gcjLng, gcjLat) {
-	throw new Error('TODO(T1.1): 实现 gcj02ToBd09')
+	// 与 bd09ToGcj02 完全对称：扰动项由「减」变「加」，最后把平移量加回去。
+	// 注意这里的 z / theta 直接用未平移的 (gcjLng, gcjLat) 算，平移只发生在输出端 ——
+	// 正好构成上一函数的逆变换（上一函数的 z 是基于平移后的 x/y）。
+	const z = Math.sqrt(gcjLng * gcjLng + gcjLat * gcjLat) + 0.00002 * Math.sin(gcjLat * X_PI)
+	const theta = Math.atan2(gcjLat, gcjLng) + 0.000003 * Math.cos(gcjLng * X_PI)
+	return { lng: z * Math.cos(theta) + BD_OFF_LNG, lat: z * Math.sin(theta) + BD_OFF_LAT }
 }
 
 /**

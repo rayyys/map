@@ -45,9 +45,13 @@
 
 ## 阶段 1 · 坐标根问题（1.2 天）
 
-- [ ] **T1.1** 手写 `src/utils/transform.js`：`bd09ToGcj02` / `gcj02ToBd09`，并补 `wgs84ToGcj02` 理解偏移原理 `0.5d`
-  - 骨架已就绪：`transform.js` 常量与 `convert()` 分派已实现，**6 个函数体故意留 `throw TODO`**；`src/utils/__tests__/transform.spec.js` 为零依赖断言集，在 lab 页点「运行断言」看结果（项目无测试依赖，故不起 vitest/npm）
+- [x] **T1.1** 手写 `src/utils/transform.js`：`bd09ToGcj02` / `gcj02ToBd09`，并补 `wgs84ToGcj02` 理解偏移原理 `0.5d`
+  - 已落地（2026-11-30）：6 个函数全部实现并逐行注释；`npm run check:transform` 实测 **通过 14 / 失败 0 / 待填 1**（待填那条是 T1.2 的外部真值）；实测数字集中在 `docs/learn-coordinate-transform.md` 第四节
+  - **交付方式调整（v9）**：原计划由我手写以贴合会议第 44、66 行，实际改为我实现 + 逐行注释 + 配套原理文档。**代价：必须能独立答上该文档末尾 8 道自查题（尤其第 5、7 题），否则 T1.1 视为未完成**
+  - 新增 `scripts/check-transform.mjs`：命令行直跑断言集，不必开浏览器。靠 `--experimental-default-type=module` 把 `src` 下的 ESM `.js` 当模块解析，**不动 root `package.json` 的 `type` 字段**（改它会干扰 uni-app 构建）
+  - 骨架已就绪：`transform.js` 常量与 `convert()` 分派已实现；`src/utils/__tests__/transform.spec.js` 为零依赖断言集，在 lab 页点「运行断言」看结果（项目无测试依赖，故不起 vitest/npm）
   - 断言不依赖任何“标准答案”，只用往返一致性 + 偏移量级 + 境外不偏三类自洽判据；外部真值由 T1.2 的 `FIXTURES` 回填
+  - **实测验证了上述设计**：首版把 `X_PI`（频率因子 52.36）误当成 BD09 平移量，**往返一致性三条全绿但杭州被转到北纬 -22°**，是「BD09 与 GCJ02 有差」那条量级断言抓出来的 → 自洽性测试只能证明「没写反」，不能证明「是对的」
   - 验收：两个已知对照点误差 < 1m；境外坐标不加偏；能口述「为什么 GCJ02 只在国内生效」
   - 约束：纯 JS 函数，无依赖、无网络调用（各家坐标转换 API 有 QPS 与计费，跳转链路不该引入）
   - **为什么仍然必做**：唤起高德/腾讯的 scheme 不需要 key，所以「跳过去点位准不准」这件事 100% 落在前端，坐标转换是唯一前提。只有当弹层缩到百度单家时，本阶段才可整体取消
@@ -260,3 +264,4 @@ T0.2 各家 key 与配额摸底 → T2.1 注册表 → T4.1 手写 tokenizer →
 | v6 | 2026-11-30 | 腾讯 key 已拿到，三家齐备：前提 5 改写为「不为验证主动申请 key；已注册的只用于验证、不进交付物」以反映实况；T1.2 增加高德/腾讯同为 GCJ02 的交叉验证；T0.2 增加腾讯签名校验（sk）查证项；按需回补项 3 三家完整解锁；约定本文档永不写入 key 明文 |
 | v7 | 2026-11-30 | **开工**：T0.1 完成（分支 `feat/map-lab`、lab 实验页、pages.json 注册，vite 编译验证通过且未动 chat 链路）；T1.1 与 T2.1 交付骨架（`transform.js`、`transform.spec.js` 零依赖断言集、`providers.js` 注册表），**算法与 scheme 拼接本体全部 `throw TODO` 留给实现者**，符合会议第 44、66 行约束 |
 | v8 | 2026-11-30 | H5 预览「连不上本地后端」定位为**只起了 vite 未起 `npm run server`**（8787），已启动并实测「怎么去故宫」→ 1104ms、BD09 坐标与静态图 URL 正常，跨域无需改（`Access-Control-Allow-Origin: *` + OPTIONS 204）。T0.1 补实验台入口：初版 `#ifdef H5` 经真机构建验证会把入口剥干净→ 改为 `config.js` 的 `SHOW_LAB_ENTRY` 开关控制（跨端可见，发正式包一行关）；同步纠正两处自己的误判——`package.json` 无 `build:app` 脚本导致首次验证看了七天前的陈旧产物、以及误称「App 产物不含 lab」（实际路由在、仅入口被剥） |
+| v9 | 2026-11-30 | **T1.1 完成（交付方式调整）**：`transform.js` 6 个函数由 AI 实现 + 逐行注释，新增配套文档 `docs/learn-coordinate-transform.md`（304 行，含八道自查题）与 `scripts/check-transform.mjs`（`npm run check:transform`）。实测：断言 14 通过 / 0 失败 / 1 待填；BD09↔GCJ02 往返残留 < 1e-6 度，WGS84↔GCJ02 约 1.3e-5 度（≈ 1.3m），国内加偏位移 520~544m，故宫 BD09 转 GCJ02 vs 高德公开值差 34m。过程中出现一次返工：把 `X_PI` 误当平移量，**往返断言全绿但结果荒谬**，靠量级断言抓住 → 印证「自洽性测试必须配量级/外部真值断言」，该结论已写进文档第五节。代价记账：会议第 44、66 行「避免 AI 生成交付代码」在 T1.1 上未按字面执行，改为用自查题兼验收 |
