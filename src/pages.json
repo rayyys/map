@@ -7,6 +7,12 @@
 				"navigationBarBackgroundColor": "#F5F6F8",
 				"enablePullDownRefresh": false
 			}
+		},
+		{
+			"path": "pages/lab/lab",
+			"style": {
+				"navigationBarTitleText": "实验台（非交付）"
+			}
 		}
 	],
 	"globalStyle": {

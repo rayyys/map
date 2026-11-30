@@ -12,6 +12,10 @@
 				<view class="welcome">
 					<!-- <text class="welcome-title">AI 出行助手</text> -->
 					<text class="welcome-sub">问问去哪儿，回复里会嵌入地图，点击直达百度地图 App</text>
+					<!-- 实验台入口：跨端可见（真机靠它进 lab 页测 scheme 唤起），开关在 config.js -->
+					<navigator v-if="SHOW_LAB_ENTRY" url="/pages/lab/lab" open-type="navigate">
+						<text class="welcome-lab">实验台 · 内部验证页 ›</text>
+					</navigator>
 				</view>
 
 				<view
@@ -79,6 +83,7 @@
 <script setup>
 import { ref, nextTick } from 'vue'
 import { askAI, chunkify } from '@/utils/ai.js'
+import { SHOW_LAB_ENTRY } from '@/config.js'
 
 const messages = ref([])
 const draft = ref('')
@@ -185,6 +190,11 @@ messages.value.push({
 	font-size: 24rpx;
 	color: #999;
 	margin-top: 10rpx;
+}
+.welcome-lab {
+	font-size: 22rpx;
+	color: #2e6bff;
+	margin-top: 16rpx;
 }
 .msg-row {
 	display: flex;
