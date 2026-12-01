@@ -1,5 +1,15 @@
 <template>
 	<view class="chat-page">
+		<!--
+			实验台入口：置顶常驻。
+			原先放在开场白里，只有 22rpx 一行蓝字，消息一多就被顶上去 —— 真机上找不到。
+			放在 scroll-view **外面**才能不随消息滚动，开关 SHOW_LAB_ENTRY 在 config.js，发正式包一行关掉。
+		-->
+		<navigator v-if="SHOW_LAB_ENTRY" class="lab-bar" url="/pages/lab/lab" open-type="navigate">
+			<text class="lab-bar-t">实验台 · 内部验证页</text>
+			<text class="lab-bar-s">⑤ 下钻柱状图 / 三家唤起 / 断言集</text>
+			<text class="lab-bar-a">›</text>
+		</navigator>
 		<!-- 消息列表 -->
 		<scroll-view
 			class="msg-list"
@@ -12,10 +22,6 @@
 				<view class="welcome">
 					<!-- <text class="welcome-title">AI 出行助手</text> -->
 					<text class="welcome-sub">问问去哪儿，回复里会嵌入地图，点击直达百度地图 App</text>
-					<!-- 实验台入口：跨端可见（真机靠它进 lab 页测 scheme 唤起），开关在 config.js -->
-					<navigator v-if="SHOW_LAB_ENTRY" url="/pages/lab/lab" open-type="navigate">
-						<text class="welcome-lab">实验台 · 内部验证页 ›</text>
-					</navigator>
 				</view>
 
 				<view
@@ -168,6 +174,29 @@ messages.value.push({
 	height: 100vh;
 	background: #f5f6f8;
 }
+/* 顶部实验台入口条：不参与滚动，所以必须住在 .chat-page 这一层而不是 scroll-view 里 */
+.lab-bar {
+	display: flex;
+	align-items: center;
+	padding: 14rpx 24rpx;
+	background: #eaf0ff;
+	border-bottom: 1rpx solid #cfdcff;
+}
+.lab-bar-t {
+	font-size: 26rpx;
+	font-weight: 700;
+	color: #2e6bff;
+}
+.lab-bar-s {
+	flex: 1;
+	margin-left: 14rpx;
+	font-size: 20rpx;
+	color: #7d8ba8;
+}
+.lab-bar-a {
+	font-size: 30rpx;
+	color: #2e6bff;
+}
 .msg-list {
 	flex: 1;
 	overflow: hidden;
@@ -190,11 +219,6 @@ messages.value.push({
 	font-size: 24rpx;
 	color: #999;
 	margin-top: 10rpx;
-}
-.welcome-lab {
-	font-size: 22rpx;
-	color: #2e6bff;
-	margin-top: 16rpx;
 }
 .msg-row {
 	display: flex;

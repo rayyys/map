@@ -80,6 +80,8 @@
 
 - `src/pages/lab/lab.vue`（629 行）：实验台，样式不是交付样式。它的价值在**几段交互写法**——`v-for` 渲染表格而非 `rich-text`、30 行分页、drill 实例不进 `reactive`、多套断言共用一个渲染入口、⑤ 段的图与表**共用同一个 drill 实例**（所以图只是同一份 spec 的另一个壳，点柱子等于点行）。要看就抄这几点，别搬整页。
 - `src/config.js` 的 `SHOW_LAB_ENTRY`、`pages.json` 里的 lab 注册：真机调试用的入口开关。
+- `src/pages/index/index.vue` 顶部那条 `.lab-bar` 入口（v17）：**交付页里唯一的 demo 专用件**。它必须住在 `scroll-view` 外面才不会随消息滚走（旧写法放在开场白里，用户反馈“入口没找到”）。
+  新项目里它应该根本不出现；若你为了真机调试留着，记得 `SHOW_LAB_ENTRY` 一行能关。
 - `scripts/gen-mock-doc.mjs`（283 行）+ `scripts/probe-bigdoc.mjs`（89 行）：mock 生成器与探针。新项目有真数据后，生成器的作用退化为「构造边界 case」。
 - `server/.env` 里的三家 key：**验证型且已在对话/截图中明文出现过**，等同泄露。不要复制进新仓库，更不得写进任何提交物。
 
