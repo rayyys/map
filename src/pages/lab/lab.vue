@@ -116,9 +116,12 @@
 				:prop 会做 JSON 序列化（函数静默丢失，chart.spec.js 有断言钉），:change:prop 把值送到视图层的 rc.apply。
 			-->
 			<!--
-				.wrap 只是为了给 back 按钮一个绝对定位的参照物。
-				按钮必须是 #chart-dom 的**兄弟**，不能塞进 #chart-dom 里面：
-				echarts.init 会接管该容器的内容，放进去的节点会被清掉。
+				⑤ 段的回退入口。**布局是一上一下两个并列盒子，不是堆叠**：
+				v20 把它做成绝对定位盖在图左上角，当时就记了一句「当前 option 无标题，左上角是空白区，
+				不遮挡数据」—— 那句话只对**顶层**成立（只有 8 根矮柱），往下一层柱子变高变密就被挡了。
+				改成正常流还顺手消掉了一个待验项：旧写法依赖「z-index 能不能真盖住 echarts canvas」，
+				而这件事到现在也只有静态截图证据；不重叠就不需要它成立。
+				按钮仍然必须是 #chart-dom 的**兄弟**而不是子节点：echarts.init 会接管容器内容。
 				按钮留在逻辑层（走 uni 的 @click）而不是由视图层 createElement，
 				是为了不依赖 callMethod —— 那条通路目前仍待真机验证，不该再压功能上去。
 			-->
@@ -812,21 +815,21 @@ export default {
 	padding: 6rpx 10rpx;
 	margin-bottom: 10rpx;
 }
-/* back 按钮的绝对定位参照物。不要把按钮放进 .chart-dom 里，看上面模板注释 */
+/* 一上一下两个盒子：back 条占 1，图区占 2。旧写法这里是 position:relative，再让按钮往上盖 */
 .chart-wrap {
-	position: relative;
+	display: flex;
+	flex-direction: column;
 }
 /*
-	z-index 在这里能生效，是因为图是 renderjs 在 webview 里插的 DOM，不是原生组件。
-	换成 uni 内置的 <map> / canvas 组件就不是这回事了 —— 原生组件不吃 z-index，
-	将来若把图换成原生路线，这个按钮得跟着改方案。
-	当前 option 无标题，左上角是空白区，不遮挡数据；日后加 title 要重新定位。
+	back 按钮现在是正常流里的一条，不再压在 canvas 上。
+	拆掉的是绝对定位：那样一来它可不可见取决于 z-index 能不能盖过 echarts 插进去的
+	DOM，而这只有静态证据（原生组件不吃 z-index 那条限制倒是不相关，因为这里本来就是 webview）。
+	align-self 是为了收缩到内容宽度：flex column 里子项默认 stretch，不写它会占满整行，
+	看着就像一条蓝横杆。
 */
 .chart-back {
-	position: absolute;
-	left: 8rpx;
-	top: 8rpx;
-	z-index: 10;
+	align-self: flex-start;
+	margin-bottom: 8rpx;
 	padding: 6rpx 16rpx;
 	border-radius: 8rpx;
 	background: rgba(46, 107, 255, 0.9);

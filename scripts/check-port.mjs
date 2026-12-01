@@ -228,6 +228,13 @@ if (existsSync(LAB)) {
 	push('静默位', '图表错误提示不写进 echarts 挂载容器',
 		!/getElementById\(\s*['"]chart-dom['"]\s*\)\s*\.\s*textContent\s*=[^=]/.test(lab),
 		'往 #chart-dom 赋 textContent 会把内部 canvas 摘掉，此后每次 setOption 都画在脱离文档的节点上')
+	// back 按钮不得做成盖在图上的绝对定位层：v20 就是那么写的，v21 用户实测发现下钻后柱子被挡。
+	// 只看 .chart-back 规则块自己的声明（前面的说明注释不进括号，不会误伤），
+	// 带 .off 后缀的那条不会命中这个正则。它拦的是一处布局回归位，不是行为位。
+	const backRule = (lab.match(/\.chart-back\s*\{([^}]*)\}/) || [, ''])[1]
+	push('静默位', 'back 按钮是并列盒子而不是压在图上的覆盖层',
+		!!backRule && !/position\s*:/.test(backRule),
+		backRule ? '.chart-back 里出现了 position → 它又会盖住 canvas 左上角（下钻后柱子变高就被挡）' : '未找到 .chart-back 规则块（样式被删？）')
 }
 
 /* ================= 四、断言网本身在不在 =================
