@@ -239,11 +239,12 @@ if (existsSync(LAB)) {
 
 /* ================= 四、断言网本身在不在 =================
  * 只验「数量够不够」，不重跑具体期望值（那是 npm run check 的活）。
- * 阈值取本仓库现值：transform 15 行（14 通过 + 1 待补）、drill 33、bigdoc 47、chart 88。
+ * 阈值取本仓库现值：transform 15 行（14 通过 + 1 待补）、drill 33、bigdoc 54、chart 88。
  * chart 从 45 抬到 88 是 v21 自检补的：空态、轴下限、投影归位、点击载荷、morph 三态、显示口径。
- * （这些数全部跑过 `npm run check:chart` 量出来，不是凭记忆写的）
+ * bigdoc 从 47 抬到 54 是 v23 补的：数据离散度（柱高差、周次峰谷、父子量级、率值带宽、不是单调阶梯）。
+ * （这些数全部现场跑量出来的，不是凭记忆写的）
  */
-const SPEC_MIN = { transform: 15, drill: 33, bigdoc: 47, chart: 88 }
+const SPEC_MIN = { transform: 15, drill: 33, bigdoc: 54, chart: 88 }
 for (const [key, min] of Object.entries(SPEC_MIN)) {
 	const p = rel('src/utils/__tests__/' + key + '.spec.js')
 	if (!existsSync(p)) { push('断言网', `${key}.spec.js 可加载`, false, '文件不存在'); continue }
@@ -273,6 +274,9 @@ try {
 	for (const need of ['check', 'check:drill', 'check:bigdoc', 'check:providers', 'check:chart']) {
 		push('环境', `npm script ${need} 存在`, !!s[need], s[need] || '缺失')
 	}
+	// 夹具质量守卫得能被**重跑**才算守卫：只多一个脚本文件而 npm 入口丢了，
+	// 下轮改数据的人不会知道它存在，离散度就会静默退化回噪声（v23 的起因）。
+	push('环境', 'npm script mutate:data 存在（离散度变异的入口）', !!s['mutate:data'], s['mutate:data'] || '缺失')
 } catch (e) {
 	push('环境', 'package.json 可读', false, e.message)
 }

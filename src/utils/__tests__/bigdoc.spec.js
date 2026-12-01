@@ -5,13 +5,15 @@
  *
  * 与 drill.spec.js 的分工：
  * - drill.spec.js 用 30 行的小样例验「逻辑对不对」，期望值可以直接写死，可读性好
- * - 本文件用 3533 行的样例验「规模对不对、脏数据扛不扛得住、有没有被小样例掩盖的判据缺陷」
+ * - 本文件用 3538 行的样例验「规模对不对、脏数据扛不扛得住、有没有被小样例掩盖的判据缺陷」
  *
  * 为什么必须单独有这一份：`周次` 列被 inferAgg 判成 sum 这个真 bug，
  * **在小样例里永远测不出来** —— 小样例压根没有"值里含数字的文本列"。
  * 这是"把 mock 撑到真实体量"换来的第一个具体收益，写在这里是为了记住这件事。
  *
  * 期望值来源：先跑 `node scripts/probe-bigdoc.mjs` 量出实际值，再钉进断言（先量后钉）。
+ * 第十二组特例：它断的是**夹具质量**（柱高差异、周次峰谷、父子量级），
+ * 改生成器里任何数值公式都要回来重跑这一组。
  */
 
 import { parse, toNumber } from '../mdparse.js'
@@ -218,10 +220,18 @@ export function run() {
 	const weighted = weightedRatio(hang.table, '完成数', '订单数')
 	ok(
 		`${hang.table.rows.length} 个完成率相加 = ${(sum * 100).toFixed(1)}%（体量越大越荒谬）`,
-		sum > 100,
+		sum > 1,
 		`naiveSum=${sum.toFixed(2)} 即 ${(sum * 100).toFixed(1)}%，而真实加权完成率是 ${(weighted * 100).toFixed(2)}%`
 	)
-	ok('加权完成率落在合理区间 90%–100%', weighted > 0.9 && weighted < 1, `weightedRatio=${weighted.toFixed(4)}`)
+	// 断「荒谬倍数」而不是断「相加 > 100」：后者绑在数据量级上 —— v23 把完成率从 90–99% 拉开到 62–99% 后，
+	// 相加从 12137.3% 变成 11036.6%，旧阈值 100 的余量完全取决于这批数落在哪，那是在赌分布不是在做断言。
+	// 现在的判据 `sum > weighted * 20` 只依赖「不可加」这个结构（实测 139 倍），换量级换种子都不会假红。
+	ok(
+		'★ 荒谬度：直接相加至少是加权真值的 20 倍（与量级无关的结构判据）',
+		sum > weighted * 20,
+		`sum/weighted = ${(sum / weighted).toFixed(0)} 倍（${sum.toFixed(2)} vs ${weighted.toFixed(4)}）`
+	)
+	ok('加权完成率落在合理区间 60%–100%', weighted > 0.6 && weighted < 1, `weightedRatio=${weighted.toFixed(4)}`)
 	ok(
 		'客单价同样不可求和，应取加权均值 —— 这里证明 sum 是荒谬的',
 		naiveSum(hang.table, '客单价') > 1000,
@@ -235,7 +245,7 @@ export function run() {
 	ok(
 		`全量重解析 ${dt}ms < 300ms（流式节流 60–100ms 前提下可承受）`,
 		dt < 300,
-		`188KB / 3533 行 → ${dt}ms；这否定了「必须做增量解析器」的预判`
+		`190KB / 3538 行 → ${dt}ms；这否定了「必须做增量解析器」的预判`
 	)
 	const maxCells = Math.max(...tables.map((t) => (t.rows.length + 1) * t.columns.length))
 	ok(
@@ -248,6 +258,110 @@ export function run() {
 	drill.popTo(0)
 	eq('回到顶层', drill.current().section.title, '全国')
 	eq('顶层数据仍在（未重新解析/请求）', drill.current().table.rows.length, 104)
+
+	// ---------- 十二、数据离散度（夹具质量闸，不是前端行为闸）----------
+	/*
+	 * 这一组管的是 **mock 本身**。起因：v23 之前每张表所有实体共用一个基数再乘
+	 * 0.7–1.3 的均匀噪声，**期望值完全相同** → 图上 8 根柱几乎一样高，用户的第一反应
+	 * 是“这数据坏了”。而我当时是用**眼睛**发现的。
+	 * 差异退化成噪声这种事只有断言拦得住，所以把它量成数字钉在这里：
+	 * 以后谁把生成器改回“简单点”，这里会红。
+	 */
+	const sumByEntity = (tb) => {
+		const yi = tb.columns.indexOf('订单数')
+		const m = new Map()
+		for (const r of tb.rows) {
+			const cell = r[yi]
+			const c = typeof cell === 'string' ? toNumber(cell) : null
+			if (c) m.set(r[0], (m.get(r[0]) || 0) + c.value)
+		}
+		return m
+	}
+	const bandVals = (tb) => [...sumByEntity(tb).values()].sort((a, b) => b - a)
+	// 按**行顺序**而不是从大到小排：单调阶梯这条只能看原序
+	const bandValsInRowOrder = (tb) => {
+		const m = sumByEntity(tb)
+		const seen = []
+		for (const r of tb.rows) if (m.has(r[0]) && !seen.includes(r[0])) seen.push(r[0])
+		return seen.map((k) => m.get(k))
+	}
+	const spread = (tb) => {
+		const v = bandVals(tb)
+		return v.length > 1 && v[v.length - 1] > 0 ? v[0] / v[v.length - 1] : 0
+	}
+	ok(
+		'顶层柱高有差异：最大/最小 > 5 倍',
+		spread(national) > 5,
+		`${spread(national).toFixed(1)} 倍（${bandVals(national).map((x) => Math.round(x)).join(' ')}）`
+	)
+	ok(
+		'二层柱高有差异：华东 11 城最大/最小 > 4 倍',
+		spread(huadong) > 4,
+		`${spread(huadong).toFixed(1)} 倍 / ${bandVals(huadong).length} 个实体`
+	)
+	ok(
+		'周次之间有峰谷：单实体跨 13 周最大/最小 > 1.8 倍',
+		(() => {
+			const yi = huadong.columns.indexOf('订单数')
+			const first = huadong.rows[0][0]
+			const vals = huadong
+				.rows.filter((r) => r[0] === first)
+				.map((r) => (typeof r[yi] === 'string' ? toNumber(r[yi]) : null))
+				.filter(Boolean)
+				.map((c) => c.value)
+			return vals.length > 1 && Math.max(...vals) / Math.min(...vals) > 1.8
+		})(),
+		'旺季（双 11 / 年末）与淡季的周应当差两倍上下'
+	)
+	ok(
+		'完成率不是齐刷刷 9x%：P10 与 P90 差 > 15 个百分点',
+		(() => {
+			const arr = []
+			for (const t of tables.slice(0, 25)) {
+				const ci = t.columns.indexOf('完成率')
+				for (const r of t.rows) {
+					const cell = r[ci]
+					const c = typeof cell === 'string' ? toNumber(cell) : null
+					if (c) arr.push(c.value * 100)
+				}
+			}
+			arr.sort((a, b) => a - b)
+			const p = (q) => arr[Math.floor(arr.length * q)]
+			return p(0.9) - p(0.1) > 15
+		})(),
+		'若率值退化回窄带，“子级相加荒谬”这类断言会跟着失效'
+	)
+	// 实测八个大区的比值落在 0.82–1.39。阀门开到 0.65–1.60，不是拍脑袋：
+	// ±25% 的实体抖动本身就允许这个宽度（子层均值抖动 ÷ 父层抖动），
+	// 贴着实测值放（比如 0.7–1.4）等于把断言变成随时会误报的地雷 —— 港澳台当时已经顶到 1.39。
+	ok(
+		'父子量级接得上：8 个大区的子层之和 / 父柱值 均在 0.65–1.60',
+		(() => {
+			const parents = sumByEntity(national)
+			return ['华东', '华南', '华北', '华中', '西南', '西北', '东北', '港澳台'].every((k) => {
+				const sec = parsed.sections.find((s) => s.title === k)
+				if (!sec || !parents.get(k)) return false
+				const child = [...sumByEntity(sec.tables[0]).values()].reduce((a, b) => a + b, 0)
+				const ratio = child / parents.get(k)
+				return ratio > 0.65 && ratio < 1.6
+			})
+		})(),
+		'下钻前后总量级应当同量级（差三倍这种就是假数据），否则一眼就看出来了'
+	)
+
+	// 实测：顶层按**行序**有 1 处“后一根比前一根高”。阀门贴着 1 放 —— 这条不是量级阀门而是**非退化阀门**：
+	// 它要拦的唯一形态就是“行下标与体量排名完全同向”，0 与 1 就是黑白分界，不需要余量。
+	// （试过把抖动放宽到 ±30% 想多造几处跨越，结果父子量级比被顶到 1.48、反而把上面那条顶红）
+	// ★ 注意这条管不到图：buildBar 会按值排序，柱子上永远是从大到小。它守的是**夹具本身**，
+	//   即表格视图与小节顺序里的“公式生成味”。
+	const natRow = bandValsInRowOrder(national)
+	let natCross = 0
+	for (let i = 1; i < natRow.length; i++) if (natRow[i] > natRow[i - 1]) natCross++
+	ok(
+		'行序与体量排名不同向：全国表按行序至少有一处后一根比前一根高',
+		natCross >= 1,
+		`跨越 ${natCross} 处 / ${natRow.length} 柱（行序值：${natRow.map((x) => Math.round(x / 1e6) + 'M').join(' ')}）`
+	)
 
 	return out
 }

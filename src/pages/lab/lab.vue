@@ -228,7 +228,7 @@ const sheetItems = ref(buildSheetItems('baidu', TEST_MODE))
 // 这跟 uni-app 里踩过的坑有关：把带 Map 的对象交给 Proxy 包裹，get 会丢失 this 绑定。
 const tParse = Date.now()
 const parsedBig = parse(WEEKLY_REPORT_MD)
-const parseMs = ref(Date.now() - tParse) // 实测：188KB / 3533 行 个位数 ms
+const parseMs = ref(Date.now() - tParse) // 实测：190KB / 3538 行 个位数 ms
 const drill = createDrill(parsedBig)
 const docStats = {
 	rows: parsedBig.blocks.filter((b) => b.type === 'table').reduce((a, b) => a + b.table.rows.length, 0),

@@ -3,7 +3,7 @@
  *
  *   npm run check          跑全部（transform + drill + bigdoc + providers + chart）
  *   npm run check:drill    只跑下钻小样例
- *   npm run check:bigdoc   跑 3533 行真实体量那份
+ *   npm run check:bigdoc   跑 3538 行真实体量那份
  *   npm run check:transform 只跑坐标转换
  *   npm run check:providers 只跑三家 scheme URL 拼接（T2.1 / T2.5）
  *   npm run check:chart    只跑柱状图 spec 层（T4.4 / 阶段 3）

@@ -36,6 +36,28 @@ const rand = rng(20261130)
 
 const WEEKS = Array.from({ length: 13 }, (_, i) => `W${38 + i}`) // 2026 年第 38–50 周
 
+/*
+ * 季节因子：W38–W50 正好盖住双 11（W45 预热、W46 爆发）与年末冲刺（W50）。
+ * 峰谷比 1.90 / 0.82 ≈ 2.3 倍 —— 这是「周与周之间」的差异来源。
+ */
+const SEASON = {
+	W38: 0.82, W39: 0.86, W40: 0.92, W41: 0.95, W42: 1.00, W43: 1.08, W44: 1.15,
+	W45: 1.55, W46: 1.90, W47: 1.35, W48: 1.05, W49: 1.12, W50: 1.28
+}
+
+/*
+ * ★ 实体之间的体量差必须是**结构**，不能靠噪声。
+ * 上一版每张表所有实体共用一个 baseScale，再乘 0.7–1.3 的均匀随机数 ——
+ * 期望值完全相同，图上 8 根柱必然一样高，“差异”在数学上就不存在。
+ * 这一版给每层一套排名权重：头部与尾部差一个数量级，且**权重和≈ 1**，
+ * 于是父层总量 ≈ 子层之和，下钻前后量级接得上（这是“看着不像假数据”的关键）。
+ */
+const REGION_MAG = [1000000, 780000, 620000, 450000, 380000, 260000, 210000, 90000]
+/** 区内城市权重（头部城市吃掉大区 24%，尾部只到 2.5%） */
+const CITY_W = [0.24, 0.17, 0.13, 0.1, 0.08, 0.07, 0.06, 0.05, 0.045, 0.035, 0.025]
+/** 站点权重，同理 */
+const STATION_W = [0.22, 0.16, 0.13, 0.11, 0.09, 0.08, 0.06, 0.06, 0.05, 0.04]
+
 /* ------------------------------------------------------------------ *
  * 层级数据：大区 → 城市 → 站点（三层，砍掉省级，贴近"大区直管城市"的实务形态）
  * 名称都取真实地名，只有配对关系是编的。
@@ -59,6 +81,52 @@ const ZONES = [
 	'海淀', '朝阳', '望京', '回龙观', '通州', '亦庄', '西二旗', '五道口', '劲松', '石景山'
 ]
 const SUFFIX = ['店', '站', '仓', '服务点', '自营店']
+
+/** 排名 → 权重：超出权重表长度就按 0.8 倍几何衰减兜底，不能让 base 变成 undefined */
+const weightAt = (W, i) => (i < W.length ? W[i] : W[W.length - 1] * Math.pow(0.8, i - W.length + 1))
+
+/*
+ * 量级必须**按 REGIONS 的键序从大到小对齐**，不能写成名字→量的对象。
+ * 教训：上一版写成对象，我以为 东北>西北，而键序里西北在前 —— 于是顶层行序
+ * 自带一处跨越，“拿掉抖动柱序仍单调”这个变异当场漏网（变异测试替我把这个错位抓出来了）。
+ */
+const REGION_BASE = Object.fromEntries(Object.keys(REGIONS).map((k, i) => [k, REGION_MAG[i] || 130000]))
+
+/** FNV-1a：把名字散成一个稳定的整数，用于实体级抖动（不占 rand 序列，固定行号注入因此不受影响） */
+const hstr = (s) => {
+	let x = 2166136261
+	for (let i = 0; i < s.length; i++) {
+		x ^= s.charCodeAt(i)
+		x = Math.imul(x, 16777619)
+	}
+	return x >>> 0
+}
+/*
+ * 实体级抖动 ±25%。
+ * ★ 先说清它**不是**为了“让柱子高低交错”：chart.js 的 buildBar 会按值排序（bands.sort），
+ *   所以不管数据怎么排，图上永远是从大到小的阶梯 —— 这是渲染层的决定，不是数据的。
+ * 它要修的是另一件事：没有抖动时“行下标”与“体量排名”完全同向，于是整篇文档里
+ * 实体出现的顺序就是它们从大到小的顺序，表格视图与小节顺序都带着“公式生成”的味道。
+ * 有了抖动，值排名与行顺序不再同向（实测顶层西南排到了华中前面）。
+ * ★ 振幅不敢再大：试过 ±30%，港澳台那行的抖动把父子量级比顶到 1.48，
+ *   直接把 bigdoc 第十二组“父子接得上”那条顶红了。两个守卫在互相约束，这是实测出来的边界。
+ */
+const jitter = (key) => 0.75 + (hstr('J|' + key) % 1000) / 1000 * 0.5
+
+/** 城市 → { region, rank }，供站点层反查父级量级（L3 的 base 必须接得上 L2） */
+const CITY_INDEX = {}
+for (const [region, cities] of Object.entries(REGIONS)) {
+	cities.forEach((c, i) => {
+		if (!CITY_INDEX[c]) CITY_INDEX[c] = { region, rank: i }
+	})
+}
+const cityBase = (city) => {
+	const hit = CITY_INDEX[city]
+	// 反查不到就退回一个中间量级而不是抛错：生成器挂掉会让产物停在旧版本上，
+	// 那比数据不好看难查得多（断言只跑产物，不会发现背地里没重生成）。
+	if (!hit) return 20000
+	return REGION_BASE[hit.region] * weightAt(CITY_W, hit.rank)
+}
 
 /** 取 n 个不重复的站点名。同名片区靠后缀错开，避免造出假 collisions 干扰断言。 */
 function stationNames(city, n) {
@@ -88,25 +156,40 @@ function push(s = '') {
 /**
  * 造一张「实体 × 周次」表。
  * @param {string} dimName 首列列名（大区/城市/站点）
- * @param {string[]} entities 实体列表
- * @param {(e:string)=>number} baseScale 该实体的量级基数
+ * @param {string[]} entities 实体列表（**顺序就是体量排名**，前头大后头小）
+ * @param {(e:string, i:number, n:number)=>number} baseScale 该实体的量级基数
  * @param {object} dirty 脏数据开关
  */
 function emitTable(dimName, entities, baseScale, dirty, showName) {
 	push(`| ${dimName} | 周次 | 订单数 | 完成数 | 完成率 | 客单价 | 备注 |`)
 	push('|:--------|:----|-------:|-------:|-------:|-------:|:-----|')
 	let n = 0
-	for (const e of entities) {
+	/*
+	 * 先把整表基数算完，为了拿到一个**与行顺序无关**的体量比 sizeRatio：
+	 * 1 = 本表最大实体，0 = 最小。上一版用行下标当排名，于是“最大”恰好总是第一行，
+	 * 图上的柱子就成了一条单调递减的阶梯。
+	 */
+	const bases = entities.map((e, i) => baseScale(e, i, entities.length))
+	const lo = Math.min(...bases)
+	const hi = Math.max(...bases)
+	for (let ei = 0; ei < entities.length; ei++) {
+		const e = entities[ei]
 		const shown = showName ? showName(e) : e
+		const base = bases[ei]
+		const sizeRatio = hi > lo ? (base - lo) / (hi - lo) : 0.5
 		for (const w of WEEKS) {
 			n++
 			stats.rows++
-			const base = baseScale(e)
-			const orders = Math.round(base * (0.7 + rand() * 0.6))
-			// 完成率刻意与 orders 脱钩：这样"子级完成率相加"必然得到荒谬值，断言才抓得住
-			const rate = (90 + rand() * 9.9).toFixed(1) + '%'
+			const season = SEASON[w] || 1
+			// 噪声只留 ±10%：差异靠结构给，噪声只负责“别像公式拉出来的”
+			const orders = Math.round(base * season * (0.9 + rand() * 0.2))
+			// 完成率与体量**负相关**、旺季受压：大实体量大容易爆仓，双 11 那周普遍掉几个点。
+			const rateNum = Math.min(99.4, Math.max(58, 96 - 22 * sizeRatio - (season - 1) * 12 + (rand() * 3 - 1.5)))
+			const rate = rateNum.toFixed(1) + '%'
+			// done 由**已取整的 rateTxt** 反推，保证三列自己算得住（weightedRatio 才能落在合理区间）
 			const done = Math.round((orders * Number(rate.slice(0, -1))) / 100)
-			const price = (18 + rand() * 28).toFixed(1)
+			// 客单价与体量**正相关**（头部实体能级高、卖得贵）、旺季略降（促销拉低均价）
+			const price = Math.max(8.5, 15 + 45 * sizeRatio - (season - 1) * 8 + (rand() * 6 - 3)).toFixed(1)
 
 			let ordersTxt = String(orders)
 			let priceTxt = price
@@ -162,6 +245,11 @@ push('')
 push('口径说明：订单数、完成数、完成率、客单价均为**该周该实体**的独立值，')
 push('各周次之间不构成累计关系。完成率由后端算好下发，前端不得对子级求和或求平均。')
 push('')
+push('数据分布：实体体量按排名拉开约一个数量级（头部与尾部差 6 倍以上），并带 ±25% 抖动，')
+push('所以值排名与行顺序不同向（图表按值排序、表格按行序）；')
+push('周次含双 11（W45–W46）与年末（W50）旺季，峰谷比约 2.1 倍；')
+push('子层权重和≈ 1，所以父层总量与子层之和量级接得上。完成率与体量负相关，客单价与体量正相关。')
+push('')
 push('下钻约定：**每个层级的表单独成节，小标题就是上一层表里某一行的首列值**。')
 push('例如「华东」节的表，对应「全国」节里 `| 华东 |` 那些行的下一层明细。')
 push('')
@@ -174,12 +262,11 @@ push('')
 emitTable(
 	'大区',
 	Object.keys(REGIONS),
-	() => 260000,
+	(e) => (REGION_BASE[e] || 260000) * jitter('L1|' + e),
 	{ thousandSep: true, dash: true, yuan: false, escapedPipe: true, ragged: true, blankLabel: false, emptyCell: true }
 )
 
 /* --- L2 八个大区，每区列出下属城市 --- */
-const cityScale = () => 32000
 // 城市名按概率补「市」：让行标签与下一级小标题不一致，测归一化匹配。
 // showCity 对同一城市只会决定一次（缓存在 Map 里），保证它在所有周次里写法一致 ——
 // 否则同一个市在前 5 周叫「杭州」、后 8 周叫「杭州市」，就不是归一化坑而是数据错了。
@@ -194,7 +281,7 @@ for (const [region, cities] of Object.entries(REGIONS)) {
 	push('')
 	push(`${region}大区下属城市，共 ${cities.length} 个，逐周明细。`)
 	push('')
-	emitTable('城市', cities, cityScale, {
+	emitTable('城市', cities, (e, i) => REGION_BASE[region] * weightAt(CITY_W, i) * jitter(region + '|' + e), {
 		thousandSep: true,
 		dash: true,
 		yuan: true,
@@ -217,7 +304,7 @@ for (const city of DRILL_CITIES) {
 	push('')
 	push(`${city} 各站点明细，共 ${stations.length} 个站点。`)
 	push('')
-	emitTable('站点', stations, () => 2600, {
+	emitTable('站点', stations, (e, i) => cityBase(city) * weightAt(STATION_W, i) * jitter(city + '|' + e), {
 		thousandSep: false,
 		dash: true,
 		yuan: true,

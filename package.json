@@ -14,6 +14,7 @@
     "check:port": "node --experimental-default-type=module scripts/check-port.mjs",
     "mutate:providers": "node --experimental-default-type=module scripts/mutate-providers.mjs",
     "mutate:chart": "node --experimental-default-type=module scripts/mutate-chart.mjs",
+    "mutate:data": "node --experimental-default-type=module scripts/mutate-data.mjs",
     "gen:mockdoc": "node scripts/gen-mock-doc.mjs",
     "dev:h5:ssr": "uni --ssr",
     "dev:mp-alipay": "uni -p mp-alipay",

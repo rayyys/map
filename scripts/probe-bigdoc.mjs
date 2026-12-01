@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
-import { parse } from '../src/utils/mdparse.js'
+import { parse, toNumber } from '../src/utils/mdparse.js'
 import { createDrill, drillableCount, naiveSum, weightedRatio } from '../src/utils/drill.js'
 import { WEEKLY_REPORT_MD } from '../src/mock/weekly-report.js'
 
@@ -87,3 +87,64 @@ const t = d.current().table
 console.log('当前层 text 节点数 =', (t.rows.length + 1) * t.columns.length)
 const allRows = parsed.blocks.filter((b) => b.type === 'table').reduce((a, b) => a + b.table.rows.length, 0)
 console.log('全文档数据行 =', allRows)
+
+/*
+ * --- 离散度（数据有没做出差异，看这里）---
+ * 加这一段是因为吃过亏：柱状图 8 根柱几乎一样高，查下去发现生成器只给噪声不给结构。
+ * “差异够不够”如果只能靠眼睛看，下一轮改数据的人根本不知道自己把它改坏了。
+ */
+console.log('\n--- 离散度 ---')
+const bandMap = (tb) => {
+	const yi = tb.columns.indexOf('订单数')
+	const m = new Map()
+	for (const r of tb.rows) {
+		const c = toNumber(r[yi])
+		if (c) m.set(r[0], (m.get(r[0]) || 0) + c.value)
+	}
+	return m
+}
+const bandSum = (tb) => [...bandMap(tb).values()].sort((a, b) => b - a)
+for (const name of ['全国', '华东']) {
+	const vals = bandSum(parsed.sections.find((s) => s.title === name).tables[0])
+	console.log(
+		`${name}：${vals.length} 柱，最高 ${vals[0].toLocaleString()} / 最矮 ${vals[vals.length - 1].toLocaleString()} = ${(
+			vals[0] / vals[vals.length - 1]
+		).toFixed(1)} 倍（中位数 ${vals[Math.floor(vals.length / 2)].toLocaleString()}）`
+	)
+}
+// 周次峰谷：拿华东第一个实体跨 13 周的订单数
+{
+	const tb = parsed.sections.find((s) => s.title === '华东').tables[0]
+	const yi = tb.columns.indexOf('订单数')
+	const ki = tb.columns.indexOf('周次')
+	const first = tb.rows[0][0]
+	const wk = tb.rows.filter((r) => r[0] === first).map((r) => [r[ki], (toNumber(r[yi]) || { value: 0 }).value])
+	const vs = wk.map((x) => x[1])
+	console.log(`周次峰谷（${first}）：${Math.min(...vs).toLocaleString()}（${wk[vs.indexOf(Math.min(...vs))][0]}）– ${Math.max(...vs).toLocaleString()}（${wk[vs.indexOf(Math.max(...vs))][0]}）= ${(Math.max(...vs) / Math.min(...vs)).toFixed(2)} 倍`)
+}
+// 率值与均价区间（跨全文档主表）
+{
+	const rate = []
+	const price = []
+	for (const b of parsed.blocks.filter((x) => x.type === 'table').slice(0, 25)) {
+		for (const col of ['完成率', '客单价']) {
+			const ci = b.table.columns.indexOf(col)
+			for (const r of b.table.rows) {
+				const c = toNumber(r[ci])
+				if (c) (col === '完成率' ? rate : price).push(col === '完成率' ? c.value * 100 : c.value)
+			}
+		}
+	}
+	const q = (a, p) => a.slice().sort((x, y) => x - y)[Math.floor(a.length * p)]
+	console.log(`完成率：${Math.min(...rate).toFixed(1)}% – ${Math.max(...rate).toFixed(1)}%（P25 ${q(rate, 0.25).toFixed(1)}% / P75 ${q(rate, 0.75).toFixed(1)}%，n=${rate.length}）`)
+	console.log(`客单价：${Math.min(...price).toFixed(1)} – ${Math.max(...price).toFixed(1)} 元（P25 ${q(price, 0.25).toFixed(1)} / P75 ${q(price, 0.75).toFixed(1)}，n=${price.length}）`)
+}
+// 父子量级自洽：大区在顶层的柱值 vs 其下属城市 13 周总量之和
+// （父值必须按名字取：用 bandSum()[0] 拿到的是“最大那个区”，八个小节会全跟同一个数比）
+const natBands = bandMap(national.tables[0])
+for (const name of ['华东', '华南', '港澳台']) {
+	const parent = natBands.get(name)
+	const child = bandSum(parsed.sections.find((s) => s.title === name).tables[0]).reduce((a, b) => a + b, 0)
+	console.log(`父子自洽（${name}）：大区 ${parent.toLocaleString()} vs 子层之和 ${child.toLocaleString()} = ${(child / parent).toFixed(2)} 倍（接近 1 才不像假数据）`)
+}
+
