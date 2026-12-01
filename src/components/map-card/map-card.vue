@@ -14,7 +14,7 @@
 				<text class="card-map-ph-tip">{{ mapUrl ? '静态图加载失败（检查网络/AK权限）' : '后端未配置百度AK，显示占位图' }}</text>
 			</view>
 			<view class="card-map-badge">
-				<text>点击跳转百度地图 ›</text>
+				<text>点击选择地图 ›</text>
 			</view>
 		</view>
 
@@ -41,7 +41,10 @@
 
 <script setup>
 import { ref, computed } from 'vue'
-import { openBaiduMap } from '@/utils/mapJump.js'
+// 跳转收编进 provider 注册表（T2.6）：卡片不再直跳百度单家，而是弹层选三家。
+// mapJump.js 故意不动也不引用：它是已真机验证过的单家旧链路，
+// 三家方案在真机上出问题时，把下面一行换回 openBaiduMap 即可整体回退。
+import { openMapPicker } from '@/utils/providers.js'
 
 const props = defineProps({
 	poi: { type: Object, required: true },
@@ -63,13 +66,14 @@ const modes = [
 	{ key: 'walking', label: '🚶 步行' }
 ]
 
+// 选定方式后再弹层（T2.6：mode 与 provider 是两个独立维度，点方式不再直接跳）
 function onMode(key) {
 	mode.value = key
 	onJump()
 }
 
 function onJump() {
-	openBaiduMap(props.poi, mode.value, props.origin)
+	openMapPicker({ poi: props.poi, mode: mode.value, origin: props.origin })
 }
 </script>
 
@@ -114,7 +118,8 @@ function onJump() {
 	position: absolute;
 	right: 16rpx;
 	bottom: 16rpx;
-	background: rgba(230, 10, 10, 0.92);
+	/* 不再是百度专属，角标颜色从品牌红改为中性蓝 */
+	background: rgba(46, 107, 255, 0.9);
 	border-radius: 24rpx;
 	padding: 8rpx 22rpx;
 }

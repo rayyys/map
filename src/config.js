@@ -11,8 +11,12 @@
 export const API_BASE = 'http://localhost:8787'
 // #endif
 
-/** 跳转来源标识（百度 URI API 规范要求，格式: 平台.应用.场景） */
-export const URI_SRC = 'demo.mapchat.app'
+/**
+ * 跳转来源标识（百度 URI API 规范要求，格式: 平台.应用.场景）
+ * 定义已挪到 src/utils/constants.js —— 那里零条件编译，src/utils/providers.js 要用相对
+ * 路径引它才能在 Node 里跑断言。这里只做 re-export，既有 `@/config.js` 引用不受影响。
+ */
+export { URI_SRC } from './utils/constants.js'
 
 /**
  * 实验台入口开关（docs/todo-v3.md T0.1 的内部验证页，非交付内容）

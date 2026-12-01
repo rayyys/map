@@ -52,6 +52,7 @@
   - 各家 `https` 网页兜底 URI → 逐个确认是否要求 key（政策各家不同，属待实测）
   - **高德 key 的平台类型要先验**：控制台里「Web端（JS API）」与「Web服务」是两种服务平台，用 JS API 类型的 key 调 `restapi.amap.com` 会报 `USERKEY_PLAT_NOMATCH`（10009）。T1.2 的①与静态图对比都走 Web 服务接口，故需确认现有 key 属哪类；若是 JS API 类型，再建一个「Web服务」key 即可（同账号、无需重新实名）
   - **腾讯 key 是否开了签名校验（sk）**：未开则光一个 key 就能被任意调用；开了则请求必须带 `sig`，验证时要多实现一个 MD5 签名函数。两者都要在 T0.2 里记清
+  - **★ v15 新增（读文档发现的疑点，尚未实测）**：腾讯的 **https 兜底** `apis.map.qq.com/uri/v1/routeplan` 里的 `referer` 按官方文档要求是**开发者 key**，与 `qqmap://` scheme 不需要 key 是两回事。若实测确认，就把 `qqmap.webFallback` 降为打开官网首页（代码里已写好那一行的改法）。**不影响主链路**（scheme 直跳仍免 key），只影响「没装腾讯时兜底开不开得了」
   - 验收：一张小表写清「跳转免 key / 网页兜底是否需要 key / 静态图与检索归后端」，**不注册任何开发者账号**
 
 ## 阶段 1 · 坐标根问题（1.2 天）
@@ -77,18 +78,23 @@
 
 ## 阶段 2 · 多地图跳转闭环（2.5 天）
 
-- [ ] **T2.1** `src/utils/providers.js` 注册表：`id / name / coord / direction() / marker() / webFallback / supportedModes[] / sheetLabel` `0.3d`
-  - 骨架已就绪：三家对象、`MODE_MAP` 映射表、`buildSheetItems()`、`toProviderCoord()` 已建；**三家 `direction/marker/webFallback` 与 `openMapPicker()` 留 `throw TODO`**
-  - 文件头部已列出三家包名 / scheme / 坐标系 / 参数名 / 经纬度顺序对照表与三家官方文档链接，真机跑完把结论回填成注释
-  - 验收：**加一家只加对象，不改任何调用方**；跳转逻辑从 `mapJump.js` 的硬拼 `baidumap://` 收编进注册表
+- [x] **T2.1** `src/utils/providers.js` 注册表：`id / name / coord / direction() / marker() / webFallback / supportedModes[] / sheetLabel` `0.3d` —— **v15 完成（代码侧）**
+  - 三家 `direction / marker / webFallback` 全部实现，10 处 `throw TODO` 已清零（`npm run check:port` 的提示行会报当前残留数，现在应为 0）
+  - 新增 `src/utils/__tests__/providers.spec.js`（44 条）+ `scripts/mutate-providers.mjs`（`npm run mutate:providers`，5 个变异全被抓到）
+  - **坐标转换在注册表内部做**（`latlng()` / `toProviderCoord()`），调用方只给 BD09 原点 —— 这是本阶段唯一会静默错的地方，已用「百度点与高德点必须差 100~2000m」钉住：差值为 0 就是忘记转换
+  - `sheetLabel` 未单独做成字段，由 `buildSheetItems(lastUsedId, mode)` 计算 —— 名字里要同时承载「上次使用」与「mode 降级」两种信息，做成静态字段反而会有两处真值
+  - 常量 `URI_SRC` 从 `config.js` 挪到 `src/utils/constants.js`（`config.js` re-export）：**根因是 `config.js` 里有 `#ifdef H5` 包裹项，而 utils 层一旦被 `@/` 别名引用就无法在 Node 里 import，整个断言网会废**。这条对移植有直接影响：搬 `src/utils/*` 时必须连 `constants.js` 一起搬
+  - 文件头部的三家参数对照表仍属「文档值」，真机跑完请回填成结论（T2.2）
+  - 验收已达成：**加一家只加对象，不改任何调用方**（`add_fourth_provider` 变异证明：塞进第四家后断言数从 44 自动涨到 48，调用方零改动）；跳转逻辑已从 `mapJump.js` 的硬拼 `baidumap://` 收编进注册表，`mapJump.js` 保留不动作为回退路径
   - 三家标识对照：
     | 厂商 | Android 包名 | Scheme | 坐标系 |
     |---|---|---|---|
     | 百度 | `com.baidu.BaiduMap` | `baidumap://map/direction` | BD09 |
     | 高德 | `com.autonavi.minimap` | `amapuri://route/plan/` | GCJ02 |
     | 腾讯 | `com.tencent.map` | `qqmap://map/routeplan` | GCJ02 |
-- [ ] **T2.2** 真机逐个跑通三家 scheme，记录参数陷阱 `0.7d`
+- [ ] **T2.2** 真机逐个跑通三家 scheme，记录参数陷阱 `0.7d` —— **v15 起可直接跑**：URL 拼接已实现，lab 页 ② 段「预览」看参数、「唤起」真跳，③ 段新增 `openMapPicker 完整链` 按钮
   - 已知陷阱：经纬度顺序各家不同（百度 `latlng:lat,lng`、高德 `slat/slon` 拆开传、腾讯 `tocoord=lat,lng`）；mode 枚举不等价；腾讯无骑行
+  - **v15 新添一条**：高德网页版 `uri.amap.com` 是**经度在前**，与其 scheme 的 `dlat/dlon` 顺序相反 —— 同一家里两套顺序，最容易顺手写错（已有断言钉）
   - 验收：结论以注释形式写进每个 provider 对象
 - [ ] **T2.3** 跨端能力实测 `0.5d`
   - ① `uni.showActionSheet` 在 Android / iOS / 小程序 / **H5** 四端的渲染形态、项数上限、有无取消按钮、`title` 是否显示、能否放图标
@@ -96,22 +102,25 @@
   - ③ 顺带取证：在声明与未声明白名单两种配置下各试一次 `plus.runtime.isApplicationExist`
   - 验收：《跨端能力矩阵》表 + 截图；并输出一行结论 —— **预检测误报会隐藏可用选项，故候选固定全列，不采用预检测**
   - 已确认的事实（无需再证）：私有 scheme 等于直接指定 App，系统不会出现多选列表；系统选择器只对通用 `geo:` 生效，而 `geo:` 表达不了「起点 + 终点 + 出行方式」；iOS 只有单 App 确认框
-- [ ] **T2.4** 选择链实现 `0.5d`
+- [x] **T2.4** 选择链实现 `0.5d` —— **v15 代码侧完成，真机行为待 T2.2 / T2.3**
+  - 已落地：`openMapPicker({ poi, mode, origin, alwaysAsk })` 弹层固定全列 → scheme 唤起 → 失败/超时走该家 `webFallback` → 只记住「真的切出去了」的那家
+  - 成功判定用 `uni.onAppHide` 推断（先 `typeof` 探测，该 API 从 3.4.5+ 才有，旧运行时不能因它不存在就挂掉整个跳转）；失败回调也接了，少数会给回调的 ROM 不用干等 1.2s
   - 弹层文案只承载三种信息（均不依赖设备查询）：`百度地图（上次使用）` ← 本地 storage、mode 降级说明、`用网页版打开`
-  - 编排：`scheme 唤起 → 失败/超时 → 该家 webFallback → 安装提示`
-  - `webFallback` 若经 T2.3 实测确认需要 key，则该家兜底降级为「打开其官网 H5 首页」或直接省略该档，**不要为兜底去申请 key**（scheme 直跳本身免 key，不受影响）
-  - 唤起成功与否靠页面 `onHide` / `onShow` 推断（Android 各 ROM 的失败回调不保证触发）
-  - 用户取消静默处理，不弹 error toast；连点卡片防重复弹出
-  - 预留 `alwaysAsk` 布尔开关（会议第 16 行原文是「仅未安装时弹」，将来改产品口径只翻这个值）
-  - 验收：删掉高德仍能跳百度；三家全删能落到网页版；取消无报错
-- [ ] **T2.5** mode × provider 交叉降级 `0.3d`
-  - 不支持的组合需在文案里写明（例：「腾讯地图不支持骑行，将按步行打开」）
-  - 验收：3 种 mode × 3 家地图 = 9 种组合，行为均有明确说明
-- [ ] **T2.6** 改造 `src/components/map-card/map-card.vue` `0.2d`
-  - 第 17 行角标文案 `点击跳转百度地图 ›` → `点击选择地图 ›`
-  - `onMode` 语义由「选方式即跳」改为「选定方式后弹层」；mode 与 provider 是两个独立维度，弹层标题需带上当前 mode
-  - `onJump` 由 `openBaiduMap()` 改为新的 `openMapPicker()`
-  - 验收：点卡片不再直跳，弹层稳定列出四行选项
+  - 用户取消静默处理（`fail` 空函数）；连点卡片靠模块级 `sheetOpen` + `complete` 复位防重复弹出
+  - 预留 `alwaysAsk` 布尔（会议第 16 行原文是「仅未安装时弹」，改产品口径只翻这个值）
+  - **踩到一个典型静默错并已修**：`buildSheetItems`（文案）与 `buildSheetIds`（索引→厂商）原先各排一次序，弹层把上次使用项提到第一位时，**文案显示高德、点下去跳腾讯**。现改为共用 `sheetRows()` 单一真相源，并钉了同序断言
+  - `webFallback` 若经 T2.3 实测确认需要 key，则该家兜底降级为「打开其官网 H5 首页」或直接省略该档，**不要为兜底去申请 key**（腾讯那一档已有此疑点，见 T0.2）
+  - 验收：取消无报错（代码已保证）；删掉高德仍能跳百度、三家全删能落到网页版 —— 方向未验（`add_fourth_provider` 变异只证明了**扩展**方向，**删减**方向需真机或手工改注册表才能跑）
+- [x] **T2.5** mode × provider 交叉降级 `0.3d` —— **v15 完成**（12 组合的行为已由断言穷举，UI 文案待真机目视）
+  - 不支持的组合在弹层文案里写明（实得：`腾讯地图（不支持骑行，按步行打开）`）
+  - **实现时踩到的坑比降级本身更值得记**：`MODE_MAP.ride.fallback` 最初写成 `'walk'`（厂商枚举值）而非 `'walking'`（内部 mode 键）。后果是 `MODE_MAP.walk` 为 undefined → `resolveMode` 落到 driving → **用户选骑行、文案写步行、跳过去却是驾车**，全程无报错。已改并新增一条守卫断言（fallback 必须是 MODE_MAP 的键）
+  - 降级不再靠两处声明：`supportedModes[]` 与 `MODE_MAP[mode][providerId] === null` 必须说同一件事，断言逐家逐方式比对 12 个组合，任何一处打架即红
+  - 验收：3 种 mode × 3 家地图 = 9 种组合（含 ride 实为 12），行为均有明确说明
+- [x] **T2.6** 改造 `src/components/map-card/map-card.vue` `0.2d` —— **v15 完成**
+  - 角标文案 `点击跳转百度地图 ›` → `点击选择地图 ›`；背景从百度品牌红改为中性蓝（不再暗示单家）
+  - `onMode` 语义由「选方式即跳」改为「选定方式后弹层」；mode 与 provider 是两个独立维度，弹层 `title` 带上当前 mode（`去「杭州西湖」· 自驾`）
+  - `onJump` 由 `openBaiduMap()` 改为 `openMapPicker()`；**`mapJump.js` 不删也不引用**，保留作回退路径（换回一行 import 即可）
+  - 验收：点卡片不再直跳，稳定弹出四行选项 —— 编译侧已验（App 产物 grep 到 `点击选择地图` / `openMapPicker` / `showActionSheet` 均在），**真机目视待打包**
 
 > **阶段 2 完成 = 会议第 16 行需求已单方面交付，且有 apk 可演示。**
 
@@ -207,13 +216,14 @@
   - 底图与跳转解耦（底图跟随所选地图属二期）
   - 率值不可加导致下钻需回明细重算
   - **默认主地图归属未确认**：会议第 16 行写「默认的高德地图」，而 Demo 全链路（检索 + 静态图 + AK）是百度；若主地图改为高德，BD09 这一坐标不变量整体翻转成 GCJ02，改动量远大于「多加两家选择」
-- [x] **T7.5** 《样板房移植清单》`0.4d` —— **v13 新增，v14 完成**：`docs/porting-checklist.md`（181 行，八节）+ `scripts/check-port.mjs`（246 行 / 31 条断言）+ `npm run check:port`
+- [x] **T7.5** 《样板房移植清单》`0.4d` —— **v13 新增，v14 完成**：`docs/porting-checklist.md`（204 行，八节）+ `scripts/check-port.mjs`（248 行 / 32 条断言，v15 由 246/31 涨）+ `npm run check:port`
   - 为什么缺：现在的材料按「决策史 + 原理」组织（`todo-v3.md` 是时间线，`learn-*.md` 按知识点分章），对**有上下文的我**好读，对新仓库里**零上下文的 AI** 不好读 —— 它不知道哪些能剔、哪些必须原样带过去
   - 一页写死三件事：① **可原样搬走**的模块清单 + 各自的硬约束（零 DOM / 零 uni API / 纯函数，破了就同时毁掉跨端与网页移植）；② **必须在新项目重新决定**的（坐标系基准、默认主地图、md 给几层、是否带周期维度）；③ **只属于 demo 的脚手架**（lab 页、`SHOW_LAB_ENTRY`、mock 生成器、`server/.env` 里的验证型 key）
-  - 最关键的第四栏：**搬过去容易静默丢掉的东西** —— 断言网 94 条、`toNumber` 的锚定匹配、四种缺数写法、文本列名黑名单优先级、`enter(label, ctx)` 的周期丢失声明、`rich-text` 绑不了点击。丢掉这些不会报错，只会让新项目重新犯 v12 那个静默错
+  - 最关键的第四栏：**搬过去容易静默丢掉的东西** —— 断言网 138 条（v15：原 94 + providers 44）、`toNumber` 的锚定匹配、四种缺数写法、文本列名黑名单优先级、`enter(label, ctx)` 的周期丢失声明、`rich-text` 绑不了点击、`MODE_MAP.fallback` 的键空间、弹层文案与下标同源。丢掉这些不会报错，只会让新项目重新犯 v12 那个静默错
   - 验收：另开一个空目录，只喂这份清单 + `docs/`，AI 能搭出等价模块且断言全绿
   - **v14 状态**：清单与自检脚本已就位，并对脚本做了两轮反向验证（见 v14 记录）；**但“空仓库复现”这一步本身仍未执行** —— 它需要一个真新仓库才能跑，属本仓库无法自验的部分
-  - 写清单过程中发现的两件事实修正（都已写进清单）：① **`providers.js` 不是成品**，11 处 `throw TODO(T2.x)`，三家 URL 拼接一个都没实现，只能搬结构不能搬代码；② 旧断言网对「删掉 `inferAgg` 文本列名黑名单」这个变异**全绿**（见下条）
+  - **v15 追加**：`providers.js` 从「只能搬结构」升为「代码可搬、结论不可搬」（参数零真机验证）；静默丢失清单从 8 条 → **10 条**（新增 `MODE_MAP.fallback` 键空间、弹层文案与下标同源）；环境前提里「providers.js 无法被 Node import」一条已修并改写为通用约束：**想被断言网住的 utils 模块不得用 `@/` 别名**
+  - 写清单过程中发现的两件事实修正（都已写进清单）：① **当时（v14）`providers.js` 不是成品**，11 处 `throw TODO(T2.x)`、三家 URL 拼接零实现，只能搬结构不能搬代码 —— **v15 已推完，该条升为「代码可搬、结论不可搬」**，见 T2.1；② 旧断言网对「删掉 `inferAgg` 文本列名黑名单」这个变异**全绿**（见下条）
 
 ---
 
@@ -290,7 +300,8 @@ T0.2 各家 key 与配额摸底 → T2.1 注册表 → T4.2 markdown-it 对照 �
 - 跳转层现状是硬拼 `baidumap://`，且 `mapJump.js` 已正确记录「不用 `isApplicationExist` 预判」的原因。
 - 已装应用探测能力：Android 定向可用但需 `<queries>`（全量枚举要 `QUERY_ALL_PACKAGES`，属上架高危敏感权限）；iOS **不能枚举**，只能对预写 scheme 逐个 `canOpenURL`（白名单上限 50 条）；H5 完全不能；微信小程序禁止拉起第三方 App。
 - 现网链路：App 端走 uniCloud 云对象 `chat`，H5 端走本地 `server/index.js`；密钥全在云端，客户端不持 AK。
-- **URI scheme 唤起属公开协议，不需要开发者 key**：`baidumap://`、`amapuri://`、`qqmap://` 可直接拼接拉起；`src` / `sourceApplication` / `referer` 只是来源标识字符串，不参与鉴权。需要 key 的是静态图 API 与地点检索 API，按前提 3 这两项都在服务端。
+- **URI scheme 唤起属公开协议，不需要开发者 key**：`baidumap://`、`amapuri://`、`qqmap://` 可直接拼接拉起；scheme 里的 `src` / `sourceApplication` / `referer` 只是来源标识字符串，不参与鉴权。需要 key 的是静态图 API 与地点检索 API，按前提 3 这两项都在服务端。
+  - **⚠ v15 限定这一条的成立边界**：「referer 不参与鉴权」只对 **scheme** 成立；腾讯的 **https 兜底接口** `apis.map.qq.com/uri/v1/*` 按官方文档要求 `referer` 必须是开发者 key。即「scheme 免 key」与「兜底链免 key」不是同一件事，后者归 T0.2 实测。
 - 高德与腾讯对个人开发者**均有免费日配额**（并非纯收费项目），但注册 + 实名 + 应用创建的时间成本对「前端仅做交互验证」不划算，故本轮一律不申请。
 - **key 类型与用途对应关系**：高德「Web端」key 服务于 JS API 与 Web 服务 REST，**不参与 scheme 跳转鉴权**；平台型 key（Android/iOS）才对应原生 SDK 集成，而本项目客户端零 SDK。
 - **密钥存放与吐露规范**：任何厂商 key 一律写 `server/.env`（已被 `.gitignore` 排除）或云函数环境变量，禁止入库；`.env.example` 里只放占位符（需补 `AMAP_KEY` / `QQMAP_KEY`）。**截图/群聊/对话里贴出 key 与安全密钥等同泄露**：需去控制台配域名/IP 白名单或启用签名校验，并给每个 key 设用量配额上限（本地测试要加 `localhost` 与 `127.0.0.1`，白名单留空等于全网可用）；验证型 key 在用完后建议直接轮换重建。
@@ -317,3 +328,4 @@ T0.2 各家 key 与配额摸底 → T2.1 注册表 → T4.2 markdown-it 对照 �
 | v12 | 2026-11-30 | **把 mock 撑到真实体量，小样例结论接受复核**：回答“要一个真正的 md 文档、每层上百条”——新增 `scripts/gen-mock-doc.mjs`（mulberry32 固定种子）与产物 `src/mock/weekly-report.md`（**188KB / 3533 行 / 26 表，25 张主表每张 100–143 行**）+ `weekly-report.js`（用 `JSON.stringify` 写入以保住转义竖线前的反斜杠；**否决了 vite `?raw` 方案**，因为 App 端未验证且 Node 跑断言时不吃）+ `bigdoc.spec.js`（47 条）。`npm run check` 从 47 条 → **94 通过 / 0 失败 / 1 待补**（退码 0 已核）。**四条结论变动**：① **被推翻**：`toNumber` 非锚定匹配把 `W38` 读成 38 → “周次”列 `agg=sum`（静默错），已改锚定 + 列名黑名单优先（详 T4.1）—— **小样例永远测不出这一条，这是撑体量换来的第一个具体收益**；② **新增硬伤**：正交维度会丢失（点“杭州市 W44”拿到的是全部 13 周 130 行），已用 `enter(label, ctx)` 存上下文并在 UI 里说破；③ **被削弱**：T4.3 的“增量解析器”假设作废（实测 5–12ms），**真正的瓶颈是单层 1008 个节点**，分页已进 lab 页、虚拟列表进阶段 6 必做；④ **被补强**：归一化匹配（杭州市→杭州）、脏数据拒收（17 条警告全为同一类型）。新数字：130 个完成率直接相加 = **12137%**（小样例只有 294.8%，**体量上去后这类荒谬值反而更像“某个合计行”**）。方法论两条：新 mock 先跑 `scripts/probe-bigdoc.mjs` 量再钉断言（先量后钉）；**凡被断言依赖的边界形态必须固定行号注入**（1.5% 概率注入导致断言命中 0 个、测试直接飘）。工具变更：`check.mjs` 支持 `transform|drill|bigdoc|all`，`package.json` 新增 `check:bigdoc` / `gen:mockdoc`。配套文档 `docs/learn-drill.md` 追加第十节（10.1–10.7）+ 两道自查题。**证据边界仍未变、也不因体量变大而改变**：这份 md 依旧是我按理想约定自造的，**体量只能证明前端处理得住，不能证明后端会给**；阶段 6 的真机渲染与 T4.2 对照实现仍未做 |
 | v13 | 2026-11-30 | **仓库定位已明确（用户主动补充，影响验收口径而非已完成工作）**：“当前项目自始至终都是 demo 实验，真正的项目还没开始；新项目启动后用 AI 仿照现有实验样板房去完成搭建与完善”。四条后果：**① 会议第 44、66 行「不允许 AI 生成交付代码」正式解除** —— 本仓库不构成交付物，v9/v11/v12 三次“偏离”记账作废（条目保留作历史背景）；已锁前提新增第 6 条，把模块分成可搬走 / demo 脚手架 / 新项目需重定三类。**② 验收标准改档**：从「能否答上自查题」改为「这套样板能否被 AI 在空仓库复现、且复现出来仍带同一张断言网」。**③ 阶段 6 的“别人照着抄”具体化为“AI 照着抄”**。**④ 新增 T7.5《样板房移植清单》** —— 这是本次定位补充暴露的唯一真缺口：现有材料按“决策史 + 原理”组织，对零上下文的新仓库 AI 不友好，而断言网、`toNumber` 锚定、周期维度丢失这些**搬丢了不会报错、只会静默退化**。**不因此改变的东西（防误读）**：阶段 0–5 已完成的代码、断言与结论全部继续有效（它们本来就没依赖“手写”这个前提）；T7.3 那句“后端 md 每层给不给表”的对齐口径仍是最优先开口项——**样板房再完善也无法替后端做决定**；另外「每三天汇报」的 R1–R5 交付包拆分在新定位下是否还成立，待用户确认，本轮未改动 |
 | v14 | 2026-11-30 | **T7.5 完成：`docs/porting-checklist.md`（181 行 / 八节）+ `scripts/check-port.mjs`（246 行 / 31 条）+ `npm run check:port`**。清单分八节：三条不可协商约定 / 可搬件（带精确导出函数名与行数）/ 别当成品搬 / 必须重新决定 / demo 脚手架 / ★静默丢失清单（8 条）/ 环境前提 / 证明不了什么。**本轮最有价值的产出不是清单本身，而是对脚本做的两轮反向验证（故意把代码改坏看守卫会不会红）**：① 恢复 v12 原 bug（取匹配子串转数）→ `check:port` 28/2、`check` 90/4，两道闸都抓到；② **把 `inferAgg` 的文本列名黑名单整段短路 → `npm run check` 的 94 条全绿**，因为 weekly-report 里根本没有“值全为纯数字的文本列”（日期 20260918）—— 即 **旧断言网对这个变异是瞎的，而删黑名单恰好是最容易被“简化”掉的一步**。已在夹具里专门加一列全数字「日期」，现在 `check:port` 30/1 能单独抓住它。方法论（要记住）：**写完守卫必须做变异测试，否则不知道自己写了个永远绿的装饰**；这跟 v9 那条“自洽性测试只能证明没写反”是同一类教训的升级版。另外三个发现：**`toNumber` 只改非锚定但仍 `Number(body)` 转整格 → 行为不变**（`Number('W38')` 是 NaN，被 `isFinite` 挡住），真正致命的是“取匹配子串”这个动作，所以断言要测症状不测写法；**`providers.js` 不是成品而是骨架**（11 处 `throw TODO(T2.x)`，三家 URL 拼接零实现）；`groupBy` 全库 0 命中 → 路线②确实未实现。自校：清单初稿里我把加权完成率写成“97.x%”（估的），实测 **93.35%** 已改正；行数一律用 `(Get-Content).Count` 重量。工具变更：`package.json` 新增 `check:port`（带 ESM 标志），`check.mjs` 头部补两行说明。**新实测数字**：解析 11.65ms、28 section / 26 表 / 17 警告 / 全国表 104 行 / 华东表 143 行 11 个实体。**当前基线**：`check:port` **31 通过 / 0 失败**；`check` 仍 **94 / 0 / 1** 未变。**未做的事要说清**：“另开空仓库只喂清单给 AI 复现”这个真正的验收一步还没执行（需真新仓库），本仓库无法自验；环境实测基于 Node v20.19.0（默认已开模块语法探测，所以不带 `--experimental-default-type=module` 也能跑），但标志保留 —— 因为 Node 18 / 20.10 会挂，删它就是在赌对方的 Node 版本 |
+| v15 | 2026-12-01 | **阶段 2 代码侧一次推完（T2.1 / T2.4 / T2.5 / T2.6 → 已完成）**：用户真机看过后提出「点卡片时先弹层选三家，选了再跳」，即本清单阶段 2 本体。交付：`providers.js` 三家 `direction/marker/webFallback` + `openMapPicker` 全部实现（10 处 `throw TODO` 清零）、`map-card.vue` 改为弹层、lab 页 ③ 段加完整链入口。`mapJump.js` 不删不引用，保留作回退路径。**新增 `providers.spec.js` 44 条**，`npm run check` 从 94 → **138 通过 / 0 失败 / 1 待补**；`check:port` 从 31 → **32 / 0**（多的一条是 `package.json` 里 `check:providers` 的存在性检查）。**两个静默错都是断言当场抓出来的**，不是靠目视：① `MODE_MAP.ride.fallback` 写成厂商枚举 `'walk'` → `MODE_MAP.walk` 为 undefined → 降级静默失效，**用户选骑行、文案写步行、跳过去是驾车**；② `buildSheetItems`（文案）与 `buildSheetIds`（索引）各排一次序 → 弹层把上次使用项提前后，**文案显示高德、点下去跳腾讯**。两处都改为单一真相源 + 守卫断言。**本轮新实践：首次对守卫做变异测试而非只跑绿灯** —— `scripts/mutate-providers.mjs` 在内存里改坏实现再跑断言，5 个变异（fallback 写错 / 坐标系声明错 / 能力谎报 / 加第四家 / 经纬度顺序换反）**全部变红**，证明断言不是装饰；比 v14 那次靠改源文件做变异干净（不污染工作区、不怕没复原）。**一处对既有事实的限定**：「三家 key 均与跳转无关」里「referer 不参与鉴权」只对 scheme 成立，腾讯 https 兜底 `apis.map.qq.com/uri/v1/*` 按文档要求带 key，已归入 T0.2 查证项。**一处工具体系修正**：`URI_SRC` 从 `config.js` 挪到 `src/utils/constants.js`（re-export 保持兼容），因为 utils 层一旦被 `@/` 别名引用就无法在 Node 里 import，断言网直接废 —— 移植时必须连这个文件一起搬。**顺序偏离记账**：本轮跳过了 T0.2 / T1.2 直接做 T2.x 代码，属「代码先行、验证欠账」；T1.2 的外部真值仍未填（`transform.spec.js` 那条待补就是它），坐标转换的正确性依旧只有自洽证据。**证据边界**：App 构建通过且产物 grep 到 `点击选择地图` / `openMapPicker` / 三家 scheme / storage key 均在（时间戳已核），H5 构建同样通过；但**弹层弹出、三家真跳、未安装兜底 三项真机行为均未验** —— 那是 T2.2 / T2.3 的账，代码写完不等于跳转跑通。工具变更：`package.json` 新增 `check:providers` / `mutate:providers`，`check.mjs` SPECS 加 providers 项，`check-port.mjs` 的 providers 提示按残留 TODO 数分情况说话（不再固定称它是骨架）。

@@ -28,11 +28,15 @@
 | `src/utils/transform.js` | 197 | `bd09ToGcj02` / `gcj02ToBd09` / `wgs84ToGcj02` / `gcj02ToWgs84` / `convert` / `outOfChina` + 6 个常量 | 零依赖，可单独搬 |
 | `src/utils/mdparse.js` | 231 | `parse` / `splitRow` / `isDivider` / `parseAligns` / `toNumber` / `inferAgg` | 零依赖 |
 | `src/utils/drill.js` | 213 | `createDrill` / `buildIndex` / `normLabel` / `childOf` / `enter` / `popTo` / `distinctEntities` / `drillableCount` / `naiveSum` / `weightedRatio` | `import { toNumber } from './mdparse.js'`（相对路径，同目录） |
+| `src/utils/providers.js` | 429 | `PROVIDERS` / `MODE_MAP` / `MODE_LABEL` / `CANONICAL_COORD` / `WEB_ITEM_LABEL` / `toProviderCoord` / `findProvider` / `resolveMode` / `buildSheetItems` / `buildSheetIds` / `openMapPicker` | `transform.js` + `constants.js`（都是相对路径）；**`direction/marker/webFallback` 可直接搬，`openMapPicker` 里的 URL 参数属文档值未经真机验证** |
+| `src/utils/constants.js` | 13 | `URI_SRC` | 必须与 `providers.js` 同批搬：它的存在就是为了 `providers.js` 能避开 `@/` 别名（见第 6 节） |
+| `src/utils/__tests__/providers.spec.js` | 198 | `run() → 44 条` | `providers.js` + `transform.js`；**零 uni / 零 DOM，可在 Node 直跑** |
+| `scripts/mutate-providers.mjs` | 96 | `npm run mutate:providers`，5 个变异逐个验守卫 | 与 `providers.spec.js` 同批搬 —— 它才是“断言不是装饰”的证据 |
 | `src/utils/__tests__/transform.spec.js` | 142 | `run() → 15 条`（14 通过 + 1 待补） | 待补那条等 T1.2 的外部真值 |
 | `src/utils/__tests__/drill.spec.js` | 173 | `run() → 33 条` | `src/mock/drillDoc.js`（30 行小样例） |
 | `src/utils/__tests__/bigdoc.spec.js` | 253 | `run() → 47 条` | `src/mock/weekly-report.{md,js}` |
-| `scripts/check.mjs` | 87 | CLI 跑批，失败退码 1 | `package.json` 里的 `check*` 脚本 |
-| `scripts/check-port.mjs` | 246 | **本清单的可执行部分（31 条）**，见第 5 节 | 无（夹具内联，故意不依赖任何 demo 文件） |
+| `scripts/check.mjs` | 94 | CLI 跑批，失败退码 1 | `package.json` 里的 `check*` 脚本 |
+| `scripts/check-port.mjs` | 248 | **本清单的可执行部分（32 条）**，见第 5 节 | 无（夹具内联，故意不依赖任何 demo 文件） |
 
 关于 mock 文件要说明一句，否则容易搬错：`src/mock/weekly-report.md` 是**测试夹具**而不是演示数据。
 它存在的理由是「小样例测不出来的东西只有在真实体量下才暴露」（见第 5 节第 1 条）。
@@ -42,9 +46,11 @@
 
 ## 2. 别当成品搬
 
-- **`src/utils/providers.js`（143 行）里 11 处 `throw new Error('TODO(T2.x)')`** —— `direction` / `marker` / `webFallback` 三家的 URL 拼接**一个都没实现**，`openMapPicker` 也是骨架。
-  它的价值是**注册表的结构**（加一家只加对象、不改调用方）和文件头那张三家参数对照表，不是代码本体。
-  搬之前先读 `docs/todo-v3.md` 阶段 2，那里写清了哪些是「文档值」、哪些已真机确认。
+- **`src/utils/providers.js` 的三家 URL 参数仍属「文档值」**（v15 更新：代码已全量实现，10 处 `throw TODO` 清零）。
+  能搬的是代码，**不能搬的是“它对”这个结论** —— 参数名、经纬度顺序、mode 枚举均按各家官方文档拼，至今**零真机验证**（属 `docs/todo-v3.md` 的 T2.2）。
+  两个具体欠账：① `qqmap.webFallback` 用的 `apis.map.qq.com/uri/v1` 其 `referer` 按文档要求是开发者 key，需 T0.2 实测确认；
+  ② `openMapPicker` 靠 `uni.onAppHide` 推断唤起成功，各 ROM 行为不保证一致，超时值 `LAUNCH_TIMEOUT = 1200` 是拍的。
+  搬过去后第一件事是跑一遍真机，然后把结论回填成每个 provider 对象里的注释。
 - **`transform.spec.js` 的 1 条待补**：`与厂商公开值对照` 需要外部真值（用高德 Web 服务检索同一 POI 拿它的坐标做基准），本仓库没有。别把它改成 `pass: true` 来让总数好看。
 - **阶段 6（真机渲染）整个未做**。所有性能与交互结论来自 H5 dev 与 Node 断言，App webview 与小程序端的实际表现**没有一行证据**。
 
@@ -125,8 +131,22 @@
    真正会卡的是**单层最多 1008 个 `text` 节点**（143 行 × 7 列）：App webview 掉帧、小程序 `setData` 撑爆。
    **虚拟列表 / 分页是必做项，不是优化项。**
 
-> `check:port` 已对第 **1–7** 条做了行为判据（共 31 条，全部不依赖 demo 文件）；
+9. **`MODE_MAP[*].fallback` 必须是内部 mode 键，不能是厂商枚举值。**
+   写成 `'walk'` 时 `MODE_MAP['walk']` 为 undefined → `resolveMode` 静默落到 driving →
+   **用户选骑行、文案写「按步行打开」、跳过去是驾车**，不报错不崩。
+   三个独立位置一起守：fallback 键合法性 + `supportedModes` × `MODE_MAP` 双源比对 12 组合 + 直接看 URL 里是 `type=walk`。
+   同类风险泛化：**任何「同一种枚举在不同层用不同字面量」的映射表都会踩**，务必只允许一侧是真相源。
+
+10. **列表的「展示文案」与「下标→数据」必须同源生成。**
+    `buildSheetItems`（给用户看的字符串数组）与 `buildSheetIds`（`tapIndex` 回查厂商）若各排一次序，
+    一旦加「上次使用排第一」这类重排就会错位 —— **文案显示高德、点下去跳腾讯**。
+    本仓库的做法：两者都仅负责取 `sheetRows()` 的不同列，排序只经一次。
+    为什么算静默错：跳转本身成功、无任何报错，除非肉眼比对否则没人发现。
+    通用形式：**任何「渲染列表 + 按下标回查数据」的控件，下标必须来自同一次排序。**
+
+> `check:port` 已对第 **1–7** 条做了行为判据（共 32 条，全部不依赖 demo 文件；v15 由 31 → 32，新增的是「`package.json` 里必须存在 `check:providers`」这条断言网存在性检查）；
 > 第 8 条是结构性认识，测试守不住，只能靠本文传递 —— 搬的时候自己记得。
+> 第 **9–10** 条由 `providers.spec.js`（44 条）守着，并用 `npm run mutate:providers` 反向验过：5 个变异全被抓到。
 
 ---
 
@@ -136,8 +156,9 @@
   Node 跑断言靠命令行标志 `--experimental-default-type=module` 把 `src` 下的 `.js` 当 ESM 解析。
   本仓库 Node v20.19.0 实测**不带这个标志也能跑**（该版本默认开了模块语法探测），
   但 **Node 18 / 20.10 等版本会挂**。所以标志保留，别因为"我这能跑"就删 —— 删了就是在赌对方的 Node 版本。
-- **`providers.js` / `ai.js` / `mapJump.js` 用了 `@/config.js` 别名**，只有 vite（经 `@dcloudio/vite-plugin-uni`）认，**Node 直接 import 会挂**。
-  现有三套断言都没 import 它们，所以 `npm run check` 不受影响；新项目若给 `providers.js` 写断言，要么换成相对路径，要么在 Node 侧配 alias。
+- **`providers.js` 已改成相对路径引 `./constants.js` / `./transform.js`，因此可被 Node 直接 import**（v15）。
+  仍走 `@/config.js` 别名的是 `ai.js` 与 `mapJump.js` —— 它们无法在 Node 里 import，所以**永远不要给它们写靠 Node 跑的断言**。
+  新项目里任何想被断言网住的 utils 模块都适用同一条：**不得依赖 `@/` 别名**（根因：root `package.json` 不能加 `"type": "module"`，Node 也解析不了 vite alias）。
 - **`weekly-report.js` 是生成产物**（改 md 必须跑 `npm run gen:mockdoc` 重出 js），且写入时用 `JSON.stringify` 而非模板字符串 —— 模板字符串会吞掉 `\|` 里的反斜杠，转义竖线这个坑当场消失。
   **当初否决了 vite 的 `?raw` 导入方案**：App 端未验证、Node 跑断言时也不认。
 - **Windows 下动态 `import()` 必须传 `file://` URL**，传 `d:\...` 绝对路径会报 `Only URLs with a scheme in: file, data, and node`。本仓库的 `check-port.mjs` 自己就踩过（`pathToFileURL` 修）。
@@ -150,8 +171,9 @@
 在新仓库根目录跑两条，**期望值如下**：
 
 ```
-npm run check:port   → 通过 31 / 失败 0
-npm run check        → 合计：通过 94 / 失败 0 / 待补 1
+npm run check:port        → 通过 32 / 失败 0
+npm run check             → 合计：通过 138 / 失败 0 / 待补 1
+npm run mutate:providers  → 全部变异都被抓到，守卫不是装饰。
 ```
 
 - 前者守的是**不变量**（纯函数没被污染、锚定还在、归一化还在、断言网还在、环境前提还在）。
@@ -175,7 +197,8 @@ npm run check        → 合计：通过 94 / 失败 0 / 待补 1
   **是本仓库自己按理想约定生成的，不是后端产出**。体量只能证明前端处理得住，**不能证明后端会给**。
   这句话必须在新项目里重新问一次。
 - 下钻路线「靠标题归属」是**隐式约定**，md 语法层面不存在父子关系。它能跑 ≠ 它稳。
-- 所有数字来自 H5 dev server 与 Node 断言，**没有真机证据**。
+- 所有数字来自 H5 dev server 与 Node 断言，**没有真机证据**。跳转链上尤其如此：
+  三家 scheme 的参数名与经纬度顺序全按官方文档拼，弹层弹出、唤起成功、未装兜底 三件事**一件都没在真机上看过**。
 - 三种下钻路线的取舍（每层给表 > 只给明细前端 group by > 只给汇总回问 Agent）里，
   **只有路线 ① 被实现并验过**。路线 ② 未实现 —— `drill.js` 里没有 `groupBy`，
   只有 `naiveSum` / `weightedRatio` 两个用来演示“率值不可加”的函数；路线 ③ 未做。

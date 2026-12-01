@@ -1,10 +1,11 @@
 /**
  * 统一的命令行断言跑批入口
  *
- *   npm run check          跑全部（transform + drill + bigdoc）
+ *   npm run check          跑全部（transform + drill + bigdoc + providers）
  *   npm run check:drill    只跑下钻小样例
  *   npm run check:bigdoc   跑 3533 行真实体量那份
  *   npm run check:transform 只跑坐标转换
+ *   npm run check:providers 只跑三家 scheme URL 拼接（T2.1 / T2.5）
  *
  * 另有 `npm run check:port`（`scripts/check-port.mjs`）—— 它不验“逻辑对不对”，
  * 而验“该搬的东西有没有搬漏”（纯函数没被污染、锚定还在、归一化还在）。
@@ -27,7 +28,8 @@ const name = process.argv[2] || 'all'
 const SPECS = {
 	transform: () => import('../src/utils/__tests__/transform.spec.js'),
 	drill: () => import('../src/utils/__tests__/drill.spec.js'),
-	bigdoc: () => import('../src/utils/__tests__/bigdoc.spec.js')
+	bigdoc: () => import('../src/utils/__tests__/bigdoc.spec.js'),
+	providers: () => import('../src/utils/__tests__/providers.spec.js')
 }
 
 const targets = name === 'all' ? Object.keys(SPECS) : [name]

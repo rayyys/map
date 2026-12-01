@@ -28,7 +28,11 @@
 
 		<view class="sec">
 			<text class="sec-title">③ 弹层选项文案（T2.4）</text>
-			<view class="btn" @click="showSheet"><text>uni.showActionSheet</text></view>
+			<view class="btns">
+				<view class="btn" @click="showSheet"><text>uni.showActionSheet</text></view>
+				<view class="btn" @click="runPicker"><text>openMapPicker 完整链</text></view>
+			</view>
+			<text class="tip">左：只弹不问，验渲染形态与项数上限（T2.3）；右：弹层→scheme→兜底全跑一遍，真机上验（T2.4）</text>
 			<text v-for="(it, i) in sheetItems" :key="'s' + i" class="url">{{ i + 1 }}. {{ it }}</text>
 		</view>
 
@@ -101,7 +105,7 @@ import { ref, computed } from 'vue'
 import { run as runSpecFn } from '@/utils/__tests__/transform.spec.js'
 import { run as runDrillSpecFn } from '@/utils/__tests__/drill.spec.js'
 import { run as runBigSpecFn } from '@/utils/__tests__/bigdoc.spec.js'
-import { PROVIDERS, buildSheetItems } from '@/utils/providers.js'
+import { PROVIDERS, buildSheetItems, openMapPicker } from '@/utils/providers.js'
 import { parse } from '@/utils/mdparse.js'
 import { createDrill, distinctEntities } from '@/utils/drill.js'
 import { WEEKLY_REPORT_MD } from '@/mock/weekly-report.js'
@@ -115,7 +119,7 @@ const providers = ref(PROVIDERS)
 const specResults = ref([])
 const specSummary = ref('')
 const urls = ref({})
-const sheetItems = ref(buildSheetItems('baidu'))
+const sheetItems = ref(buildSheetItems('baidu', TEST_MODE))
 
 // ---- ④ 下钻区状态 ----
 // drill 实例内含 Map 与循环引用，故意**不进 reactive**，只把要渲染的两样东西拷进 ref。
@@ -229,6 +233,11 @@ function showSheet() {
 			// 用户取消必须静默，不弹错误（T2.4 验收第 4 条）
 		}
 	})
+}
+
+/** 用测试 POI 走一次真入口：验弹层选完之后能否真跳出去，以及未安装时的兜底 */
+function runPicker() {
+	openMapPicker({ poi: TEST_POI, mode: TEST_MODE, origin: TEST_ORIGIN })
 }
 
 /* ---------------- ④ 下钻交互 ---------------- */

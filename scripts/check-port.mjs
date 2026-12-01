@@ -209,18 +209,20 @@ try {
 	push('环境', 'check 脚本带 --experimental-default-type=module',
 		Object.entries(s).filter(([k]) => k.startsWith('check')).every(([, v]) => v.includes('--experimental-default-type=module')),
 		`现有 check* 脚本：${Object.entries(s).filter(([k]) => k.startsWith('check')).map(([k, v]) => `${k}=${v}`).join(' ; ')}`)
-	for (const need of ['check', 'check:drill', 'check:bigdoc']) {
+	for (const need of ['check', 'check:drill', 'check:bigdoc', 'check:providers']) {
 		push('环境', `npm script ${need} 存在`, !!s[need], s[need] || '缺失')
 	}
 } catch (e) {
 	push('环境', 'package.json 可读', false, e.message)
 }
 
-/* ================= 六、已知的"别当成品"（提示，不算失败） ================= */
+/* ================= 六、已知的「别当成品」（提示，不算失败） ================= */
 try {
 	const prov = readFileSync(rel('src/utils/providers.js'), 'utf8')
 	const todos = (prov.match(/TODO\(T2\.\d\)/g) || []).length
-	console.log(`\n[提示] providers.js 仍有 ${todos} 处 throw TODO，属注册表骨架而非成品，搬过去要连着 docs/todo-v3.md 阶段 2 一起看。`)
+	console.log(todos
+		? `\n[提示] providers.js 仍有 ${todos} 处 throw TODO，属注册表骨架而非成品，搬过去要连着 docs/todo-v3.md 阶段 2 一起看。`
+		: '\n[提示] providers.js 的 URL 拼接已全部实现（v15），但三家参数仍属「文档值」，未经 T2.2 真机逐家跑通前不得当成已验证事实。')
 } catch { /* 新仓库可能没有该文件，不报红 */ }
 if (!behaviorRan) console.log('\n[提示] 行为断言未能执行，先确认两个模块能被 Node 以 ESM 方式 import。')
 
