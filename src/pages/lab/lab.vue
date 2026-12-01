@@ -106,7 +106,14 @@
 				<text class="metric-i">{{ morphText }}</text>
 				<text class="metric-i">{{ pickText }}</text>
 			</view>
-			<bar-chart :option="chartOption" @pick="onBar" @env="onEnv" />
+			<!--
+				图表容器：v19 从 `<bar-chart>` 组件改成页面内联。
+				原因不是“组件封装不好”，而是真机实测（v19）：**组件里的 renderjs 块根本不执行**，
+				而页面内联的 renderjs 块正常执行（document=object）。官方文档那句「目前仅支持内联使用」就这个意思。
+				:prop 会做 JSON 序列化（函数静默丢失，chart.spec.js 有断言钉），:change:prop 把值送到视图层的 rc.apply。
+			-->
+			<view class="chart-dom" id="chart-dom" :prop="chartOption" :change:prop="rc.apply"></view>
+			<text v-if="chartErr" class="chart-err">{{ chartErr }}</text>
 			<text v-for="(w, i) in chartSpec.warnings" :key="'w' + i" class="url">⚠ {{ w }}</text>
 			<view v-for="(r, i) in chartResults" :key="'ct' + i" class="row" :class="rowClass(r)">
 				<text class="mark">{{ r.pass === null ? '·' : (r.pass ? '✓' : '✗') }}</text>
@@ -117,21 +124,51 @@
 			</view>
 			<text v-if="chartSummary" class="summary">{{ chartSummary }}</text>
 			<!-- 跨层能力探针：这几行就是 ECharts 能不能用的判据，不要拿文档结论代替它 -->
-			<text class="tip">跨层能力探针（v17 真机已拿到：逻辑层三个全 undefined，视图层两个「未回传」）：</text>
+			<text class="tip">跨层能力探针（实测链：v17 逻辑层三个全 undefined + 视图层未回传；v18 对比出“页面级活、组件级死”；v19 已改成页面级）：</text>
 			<!--
-				下面两行是 v18 加的**对照实验**，它们不靠 callMethod，只由视图层自己改写 DOM。
-				为什么要两个：上一轮只看到「未回传」，但这一个值同时兼容两种完全不同的病因 ——
-				① renderjs 根本没跑；② renderjs 跑了但 callMethod 送不到（官方文档：只能调逻辑层**选项式** methods，
-				而 lab.vue 是 script setup）。两者修法相反，必须先用一个不依赖 callMethod 的证据把它们分开。
+				这行探针**不依赖 callMethod**，由视图层自己改写，所以它只回答“renderjs 跑没跑”。
+				v19 起它额外报 typeof echarts / canvas —— 这是 echarts 在本项目里**第一次真正被求值**，
+				之前组件级块里那个 import 从未执行过，所以旧截图不能当“echarts 不兼容”的证据。
+				图能不能画 = apply 通不通；点柱子能不能下钻 = callMethod 通不通。两者失败长得不一样，不要归因错。
 			-->
 			<text class="probe-line" id="page-probe">页面级 renderjs ：未执行</text>
-			<text class="tip">判定读法：页面行变了而图上方那行没变 → 组件内 renderjs 不支持，把图搬成页面级；
-				两行都变了但下面「视图层」仍显示未回传 → callMethod 送不到，页面需补选项式 methods；
-				两行都没变 → renderjs 整体未执行。</text>
+			<text class="tip">v19 读法：探针里 echarts=object 但图空白 → apply/init 的问题（看上方红字）；
+				echarts=undefined → import 方式不行，改动态注入 static/echarts.min.js；
+				图出来了但点柱子 pickText 不变 → callMethod 送不到（下方「视图层」也会一直是未回传）。</text>
 			<text v-for="(v, k) in envRows" :key="'e' + k" class="url">{{ k }} = {{ v }}</text>
 		</view>
 	</view>
 </template>
+
+<!--
+	选项式桥接块（v19）。为什么需要它：官方硬约束「$ownerInstance.callMethod() 只能调逻辑层 vue **选项式** 里的
+	methods」，而本页主体是 script setup —— 那里根本没有选项式 methods，所以点柱子的回传会静默落空。
+	两个 script 块会编译成同一个组件，模块级变量 chartHooks 两边都可见，靠它把视图层事件接回 setup 里的函数。
+	若 uni-app 编译器不允许多 script 块并存，构建会直接报错 —— 那也是一条结论。
+-->
+<script>
+/**
+ * 视图层 → setup 的桥。setup 侧在首次渲染前赋值；为 null 说明桥没接上，callMethod 到了也会静默丢。
+ * ⚠ 它是**模块级单例**：同一页面开多个实例（navigateTo 同一个 lab 两次）时，后初始化的会覆盖前者，
+ * 导致前一个实例的柱子回传打到后一个的钩子上。demo 页不会这样用；若将来要复用这个写法，
+ * 改成按实例 id 存一个 Map，而不是单变量。
+ */
+let chartHooks = null
+
+export default {
+	methods: {
+		onChartPick(i) {
+			if (chartHooks && chartHooks.pick) chartHooks.pick(i)
+		},
+		onChartEnv(v) {
+			if (chartHooks && chartHooks.env) chartHooks.env(v)
+		},
+		onChartErr(m) {
+			if (chartHooks && chartHooks.err) chartHooks.err(m)
+		}
+	}
+}
+</script>
 
 <script setup>
 /**
@@ -424,10 +461,22 @@ function onBar(i) {
 	enterLayer(b.label, b.periods > 1 ? { period: `${b.periods} 个周次聚合` } : null)
 }
 
-/** 壳回传的跨层能力——这六行就是 ECharts 路线的可行性判据（T2.3 矩阵缺的那一行） */
+/**
+ * 壳回传的跨层能力 —— 这几行就是 ECharts 路线的可行性判据（T2.3 矩阵缺的那一行）。
+ * v19 改签名：以前收的是 `{logic, view}` 整体，而 logic 那一半本来就该在逻辑层就地取；
+ * 现在视图层只回 view，收到就证明 callMethod 通路可用（这本身是第三个待验项，所以显式记一行）。
+ */
 const env = ref(null)
-function onEnv(e) {
-	env.value = e
+const chartErr = ref('')
+function onEnvView(view) {
+	env.value = {
+		logic: {
+			document: typeof document,
+			window: typeof window,
+			requestAnimationFrame: typeof requestAnimationFrame
+		},
+		view: Object.assign({}, view, { callMethod: '通' })
+	}
 }
 const envRows = computed(() => {
 	const L = (env.value && env.value.logic) || {}
@@ -439,9 +488,20 @@ const envRows = computed(() => {
 		'逻辑层 requestAnimationFrame': n(L.requestAnimationFrame),
 		'视图层 document': n(V.document),
 		'视图层 echarts': n(V.echarts),
-		'视图层 canvas.getContext': n(V.canvas)
+		'视图层 canvas.getContext': n(V.canvas),
+		'视图层→逻辑层 callMethod': n(V.callMethod)
 	}
 })
+
+// 桥接：视图层 callMethod 只能命中选项式 methods（见文件头那个 `<script>` 块），
+// 而业务逻辑全在 setup 里，所以把入口函数交给桥。接不上时三个钩子都是空操作，不报错。
+chartHooks = {
+	pick: (i) => onBar(i),
+	env: onEnvView,
+	err: (m) => {
+		chartErr.value = m
+	}
+}
 
 const chartResults = ref([])
 const chartSummary = ref('')
@@ -461,35 +521,134 @@ function runChartSpec() {
 </script>
 
 <!--
-	页面级 renderjs 探针（v18）。跟 bar-chart.vue 里的组件级 renderjs 做对照：
-	官方文档只说 renderjs「目前仅支持内联使用」，没说组件内算不算内联 —— 这个只能靠真机定。
-	这里**故意不走 callMethod**：页面是 script setup，没有选项式 methods，官方文档明写 callMethod
-	只能调选项式 methods；探针要的就是一个只依赖视图层自身的证据，所以它跟 callMethod 完全解耦。
+	页面级 renderjs 壳（v19）。从 bar-chart.vue 组件搬过来，因为真机实测：
+	**组件内的 renderjs 块不执行，页面内联的才执行**（v18 对照实验给出的结论）。
+	官方文档只说「目前仅支持内联使用」，未解释组件算不算内联 —— 现在有了确切答案：不算。
+
+	职责边界（与已锁前提 1 一致）：这一层只做 DOM / echarts / 事件，**不得出现业务判据**；
+	数字、聚合、key 全在 src/utils/chart.js，那边有 45 条断言看着。
 -->
-<script module="probe" lang="renderjs">
+<script module="rc" lang="renderjs">
+import * as echarts from 'echarts/core'
+import { BarChart } from 'echarts/charts'
+import { GridComponent, TooltipComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
+
+echarts.use([BarChart, GridComponent, TooltipComponent, CanvasRenderer])
+
+/** 找出 option 里所有函数字段的路径。逻辑层写的函数到 App 视图层会被静默丢掉 */
+function findFns(o, path, acc) {
+	path = path || ''
+	acc = acc || []
+	if (!o || typeof o !== 'object') return acc
+	for (const k of Object.keys(o)) {
+		const v = o[k]
+		if (typeof v === 'function') acc.push(path + '.' + k)
+		else if (v && typeof v === 'object') findFns(v, path + '.' + k, acc)
+	}
+	return acc
+}
+
 export default {
-	mounted() {
-		let out = '页面级 renderjs ：已执行'
-		try {
-			const el =
-				document.getElementById('page-probe') ||
-				(this.$el && this.$el.querySelector && this.$el.querySelector('#page-probe'))
-			out += '（document=' + typeof document + (el ? '，节点已改写）' : '，未找到探针节点）')
-			if (el) el.textContent = out
-			else this.writeFallback(out)
-		} catch (e) {
-			this.writeFallback('页面级 renderjs ：异常 ' + e.message)
-		}
+	data() {
+		return { chart: null }
 	},
+	mounted() {
+		// 1）先写不依赖 callMethod 的 DOM 探针 —— 它是本轮真正要看的证据，不能被后面任何报错挡住
+		this.report()
+		// 2）再把视图层能力回传逻辑层。送不到也只是探针行空着，不影响第 1 条
+		try {
+			this.call(this.$ownerInstance, 'onChartEnv', this.envView())
+		} catch (e) {}
+		// 3）首次绘图两条路都试：页面级 renderjs 相当于 mixin 可能直接读到 chartOption；
+		//    读不到就等 :change:prop。两条路失败表现一样（图空白），所以多一条不花钱的保险
+		try {
+			if (this.chartOption) this.apply(this.chartOption, null, this.$ownerInstance)
+		} catch ( e) {}
+	},
+	/**
+	 * 注意：官方明写 renderjs **不支持 beforeDestroy/destroyed/beforeUnmount/unmounted**，
+	 * 所以不能在这里写 dispose。图表随 webview 销毁一起回收。
+	 */
 	methods: {
-		// 万一 id 没被保留，至少要在屏幕上看见“这个块跑过”
-		writeFallback(text) {
+		envView() {
+			let canvas = 'n/a'
 			try {
-				const box = document.createElement('div')
-				box.textContent = text
-				box.style.cssText = 'font-size:11px;color:#8a6d1a;background:#fff8e1;padding:3px 5px'
-				document.body.appendChild(box)
+				canvas = typeof document.createElement('canvas').getContext
+			} catch (e) {
+				canvas = 'throw:' + e.message
+			}
+			return {
+				document: typeof document,
+				window: typeof window,
+				raf: typeof requestAnimationFrame,
+				echarts: typeof echarts,
+				canvas: canvas
+			}
+		},
+		/** 探针直写 DOM，不走 callMethod —— 否则“送不到”与“没跑”又混在一起了 */
+		report() {
+			try {
+				const v = this.envView()
+				const el = document.getElementById('page-probe')
+				const text = '页面级 renderjs ：已执行（document=' + v.document + ', echarts=' + v.echarts + ', canvas=' + v.canvas + '）'
+				if (el) el.textContent = text
 			} catch (e) {}
+		},
+		/** callMethod 只支持目标端的**选项式** methods，而本页是 script setup，所以靠下面的 chartHooks 桥接 */
+		call(ownerInstance, name, arg) {
+			const oi = ownerInstance || this.$ownerInstance
+			if (oi && typeof oi.callMethod === 'function') oi.callMethod(name, arg)
+		},
+		err(msg) {
+			try {
+				const el = document.getElementById('chart-dom')
+				if (el) el.textContent = msg
+			} catch (e) {}
+			this.call(null, 'onChartErr', msg)
+		},
+		apply(option, oldVal, ownerInstance) {
+			const el = document.getElementById('chart-dom')
+			if (!el || !option || !option.series) {
+				this.err('容器或 option 为空，无法绘图')
+				return
+			}
+			if (!this.chart) {
+				try {
+					this.chart = echarts.init(el)
+				} catch (e) {
+					this.err('echarts.init 失败：' + e.message)
+					return
+				}
+				this.chart.on('click', (p) => {
+					// dataIndex 就是选 ECharts 买到的东西：不用自己写命中测试
+					if (p && typeof p.dataIndex === 'number') this.call(ownerInstance, 'onChartPick', p.dataIndex)
+				})
+			}
+			// formatter 必须挂在这一层：它在逻辑层会被序列化丢掉。
+			// 顺手反查一次传进来的 option 里有没有漏网的函数 —— App 上不报错，只静默消失。
+			const fns = findFns(option)
+			if (fns.length) this.err('option 含函数会被丢弃：' + fns.join(', '))
+			const opt = JSON.parse(JSON.stringify(option))
+			opt.tooltip = {
+				trigger: 'axis',
+				axisPointer: { type: 'shadow' },
+				formatter: (ps) => {
+					const p = Array.isArray(ps) ? ps[0] : ps
+					if (!p) return ''
+					const d = (opt.series[0].data && opt.series[0].data[p.dataIndex]) || {}
+					return (
+						'<b>' + p.name + '</b><br/>' + p.seriesName + ': ' + p.value +
+						(d.drillable ? '<br/><span style="color:#2e6bff">点击进入下一层</span>' : '')
+					)
+				}
+			}
+			// notMerge=true：下钻换了实体集合必须整图替换。留着 merge 会让上一层类目残在轴上 —— 那是数据错
+			try {
+				this.chart.setOption(opt, true)
+			} catch (e) {
+				this.err('setOption 失败：' + e.message)
+			}
 		}
 	}
 }
@@ -524,6 +683,22 @@ export default {
 	font-size: 20rpx;
 	color: #8a6d1a;
 	background: #fff8e1;
+	padding: 6rpx 10rpx;
+	margin-bottom: 10rpx;
+}
+/* echarts 必须有显式高度，否则容器高度为 0，init 不报错但画不出来 —— 这会被误判成“echarts 不起作用” */
+.chart-dom {
+	width: 100%;
+	height: 420rpx;
+	margin-bottom: 12rpx;
+	font-size: 20rpx;
+	color: #b45309;
+}
+.chart-err {
+	display: block;
+	font-size: 20rpx;
+	color: #b91c1c;
+	background: #fee2e2;
 	padding: 6rpx 10rpx;
 	margin-bottom: 10rpx;
 }

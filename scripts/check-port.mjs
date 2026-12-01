@@ -226,11 +226,24 @@ try {
 		? `\n[提示] providers.js 仍有 ${todos} 处 throw TODO，属注册表骨架而非成品，搬过去要连着 docs/todo-v3.md 阶段 2 一起看。`
 		: '\n[提示] providers.js 的 URL 拼接已全部实现（v15），但三家参数仍属「文档值」，未经 T2.2 真机逐家跑通前不得当成已验证事实。')
 } catch { /* 新仓库可能没有该文件，不报红 */ }
-if (!existsSync(rel('src', 'components', 'bar-chart', 'bar-chart.vue'))) {
-	console.log('\n[提示] 本仓库没有 src/components/bar-chart/bar-chart.vue（样板房里有）：那是 ECharts 的 renderjs 壳，'
-		+ '是唯一**不受上面纯度约束**的一块（视图层必须有 document），且依赖 npm 包 echarts。'
-		+ '不搬可以，但得知道自己放弃了什么；搬了就先跑一次构建，再用真机点 ⑤ 段的跨层能力探针 —— 探针显示「未回传」说明 renderjs 没执行，此路不通。')
-}
+/*
+ * v19 重写这段提示：renderjs 壳已**不再是组件** —— 本仓库的 bar-chart.vue 已删。
+ * 原因不是重构，是真机实测（v18 对照实验）：**组件内的 renderjs 块不执行，页面内联的才执行**。
+ * 旧提示里“探针显示未回传说明 renderjs 没执行、此路不通”那句是错的归因，已删 ——
+ * 未回传同样兼容“renderjs 跑了但 callMethod 送不到”，而后者是写法问题不是平台问题。
+ */
+try {
+	const pkg = JSON.parse(readFileSync(rel('package.json'), 'utf8'))
+	const deps = Object.assign({}, pkg.dependencies, pkg.devDependencies)
+	if (deps.echarts) {
+		const labPath = rel('src', 'pages', 'lab', 'lab.vue')
+		const lab = existsSync(labPath) ? readFileSync(labPath, 'utf8') : ''
+		console.log('\n[提示] 依赖里有 echarts（' + deps.echarts + '）。本样板的 renderjs 壳住在**页面内联块**里' +
+			'（lab.vue 的 <script module="rc" lang="renderjs">），不是组件 —— 真机实测组件内的 renderjs 块根本不执行。' +
+			(lab.includes('lang="renderjs"') ? '' : ' 而当前 lab.vue 里找不到 renderjs 块，说明壳没搬过来。') +
+			' 另外 callMethod 只能命中逻辑层**选项式** methods，script setup 页面需要额外一个 <script> 桥接块（见 lab.vue 里的 chartHooks）。')
+	}
+} catch { /* package.json 读不到就当没这条，不报红 */ }
 if (!behaviorRan) console.log('\n[提示] 行为断言未能执行，先确认两个模块能被 Node 以 ESM 方式 import。')
 
 /* ================= 输出 ================= */

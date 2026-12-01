@@ -22,8 +22,9 @@
 ## 已锁前提
 
 1. **端**：uni-app 移动端；与 DOM / uni API 无关的逻辑一律下沉为纯 JS 模块，以便将来移植网页项目。
-   ⚠ **适用边界（v16）**：“零 DOM”限制的是**逻辑层**。App-vue 的逻辑层与视图层本来就是两个分离的 JS 引擎，
+   ⚠ **适用边界（v16 补、v19 改位置）**：“零 DOM”限制的是**逻辑层**。App-vue 的逻辑层与视图层本来就是两个分离的 JS 引擎，
    视图层是 webview、**有真 DOM**，所以需要 DOM 的库（ECharts）走 `renderjs` 官方通道，不算破口（详见前提 6）。
+   v19 实测后补充一句：**renderjs 块只能内联在页面里**（现在是 `lab.vue`），写成 `.vue` 组件它根本不执行 —— 所以“唯一允许碰 document 的地方”住在页面文件，不在组件里。
 2. **跳转形态**：点地图卡片 → `uni.showActionSheet` 底部弹层 → 固定列 **百度 / 高德 / 腾讯 + 网页版兜底**，点哪家跳哪家。不自绘弹层、不做横排 logo 常驻。
 3. **底图与跳转解耦**：卡片图使用后端下发的 `staticMapUrl`，不随用户所选地图变化。
 4. **不做预检测**：候选永远全列，靠唤起失败回调 / 超时判断兜底。manifest 白名单不在主计划内（见「按需回补项」）。
@@ -31,14 +32,17 @@
    - 现有 key：百度 AK（已有）+ 高德「Web端」+ 腾讯。**三者均与 scheme 跳转无关**，用途限定为两项验证：① 取各家自己的检索结果作为坐标基准真值（见 T1.2）；② 请求各家静态图做底图对比实验。不进交付物。
 
 6. **图表选型 = ECharts（v16 由用户定案）**，配套的结论不是“用了哪个库”而是三句话：**`table → spec → option` 分层，`toEChartsOption` 不 import echarts，库只能出现在 renderjs 视图层**。
-   选型理由记账（以免日后误读）：买到的是一条 —— `params.dataIndex`（免写命中测试，即 T3.4 整个消解）；付出的代价是视图层 chunk 约 **500KB**（实测 `dist/build/app/app-renderjs.js` 513,923 字节）与动画/主题的控制权。
-**证据状态（v18 更新，不再只是“待实测”）**：编译分层已对（`app-service.js` 里 `zrender` 0 次），**真机分层也已证实**（v17 探针：逻辑层 `document`/`window`/`requestAnimationFrame` 全 `undefined`，而 `chart.js` 在逻辑层跑出了 `104 行 → 8 柱`）；
-但**视图层探针未回传、图空白** —— 所以选型目前能不能成立卡在 renderjs 那一块（v18 已加对照探针区分“未执行”与“callMethod 送不到”，待下一次真机截图）。
-⚠ 旧记录勘误：v16 曾写“`app-renderjs.js` 里 `zrender` 25 次”，本轮同路径重测为 **6 次（忽略大小写）**，无法复现旧值；结论不变（分包确实成立），但数字以可复现命令为准。
+   选型理由记账（以免日后误读）：买到的是一条 —— `params.dataIndex`（免写命中测试，即 T3.4 整个消解）；付出的代价是视图层 chunk 约 **500KB**（实测 `dist/build/app/app-renderjs.js` 513,068 字节，v19 重量）与动画/主题的控制权。
+**证据状态（v19 更新）**：编译分层已对（`app-service.js` 里 `zrender` 0 次），**真机分层也已证实**（v17 探针：逻辑层 `document`/`window`/`requestAnimationFrame` 全 `undefined`，而 `chart.js` 在逻辑层跑出了 `104 行 → 8 柱`）；
+**v18 对照实验定死了病因：页面级 renderjs 已执行（document=object、节点已改写），组件级 renderjs 未执行** —— 所以不是 echarts 不行、不是 renderjs 不行、不是 vue3 不行，**是我把壳放错了层**。
+官方文档那句「目前仅支持内联使用」的确切含义由此得到：**组件里的 renderjs 块不算内联，会被编译器直接忽略**。v19 已把壳搬进 `lab.vue`（`<script module="rc" lang="renderjs">`）并删掉 `bar-chart.vue`。
+**echarts 本身仍算零证据**：旧截图里“视图层 echarts = 未回传”不能归给 echarts —— 组件块从未执行，那个 `typeof echarts` 一次也没求值过。v19 起探针直接报 `typeof echarts` 且不依赖 callMethod。
+⚠ 旧记录勘误：v16 曾写“`app-renderjs.js` 里 `zrender` 25 次”，同路径重测为 **6 次（忽略大小写）/ 5 次（大小写敏感）**，无法复现旧值；结论不变（分包成立），但数字以可复现命令为准。
 
 7. **本仓库是 demo，新项目未开工**（v13）：所有代码与文档的目标读者是「将来照着本仓库搭新项目的 AI，以及你自己」，不是项目组评审。于是判断一件事值不值得做的问题从「能不能交付」变成「**搬到新仓库还成不成立**」：
    - 可原样搬走：`src/utils/*.js` 纯函数模块 + `src/utils/__tests__/*.spec.js` + `scripts/check.mjs` + `docs/learn-*.md`（它们零依赖、零 DOM、零 uni API，换宿主不变）
-     - ⚠ **v16 修正“全部零依赖”这句话**：它只对 `src/utils/*` 成立。`src/components/bar-chart/bar-chart.vue` 需要 `npm i echarts`，是**唯一有 npm 依赖的可搬件**，且它不受前提 1 的零 DOM 约束（见前提 1 的适用边界）
+     - ⚠ **v16 修正“全部零依赖”这句话**：它只对 `src/utils/*` 成立。图表壳需要 `npm i echarts`，且它是**唯一不受前提 1 零 DOM 约束的一块**（见前提 1 的适用边界）
+     - ⚠ **v19 修正这句话的位置**：这个壳原先是 `src/components/bar-chart/bar-chart.vue`，**已删除** —— 真机实测组件内的 renderjs 块不执行。壳现在住在 `lab.vue` 的页面内联块里，所以“可搬件”列表里不再有组件文件，**搬的是“一段页面内联代码 + 一个选项式桥接块”**
    - 属 demo 脚手架，新仓库按需重写：`src/pages/lab/lab.vue`（实验台样式非交付样式）、`config.js` 的 `SHOW_LAB_ENTRY`、`src/mock/*` 生成器
    - 必须在新项目重新决定、不能照搬的：坐标系基准（BD09 还是 GCJ02）、默认主地图、md 给几层、是否带周期维度
 
@@ -112,9 +116,11 @@
   - ① `uni.showActionSheet` 在 Android / iOS / 小程序 / **H5** 四端的渲染形态、项数上限、有无取消按钮、`title` 是否显示、能否放图标
   - ② 四步 scheme 实验：`baidumap://` / `amapuri://` / 各家 `https` 兜底 / `geo:` —— 记录**哪种会触发系统自己的「打开方式」选择框**，选项内容是否可控，以及各家 `https` 兜底 URL 无 key 时能否正常打开
   - ③ 顺带取证：在声明与未声明白名单两种配置下各试一次 `plus.runtime.isApplicationExist`
-  - ④ **v17 已拿到第一批真机结果（⑤ 段跨层探针）**：逻辑层三个全 `undefined` ✅（分层主张成立），**视图层两个「未回传」❌、图空白**。
-    v18 已把病因拆成可判定的对照实验（页面级 renderjs 探针 + 组件级 DOM 探针，两者都不依赖 callMethod），**下次真机截图按三种读法分叉**：
-    页面行变、组件行不变 → 组件内 renderjs 不支持，把图搬成页面级；两行都变但视图层仍未回传 → callMethod 送不到，页面需补选项式 methods；两行都不变 → renderjs 整体未执行。
+  - ④ **真机结果链（三轮才定死病因，这一行是图表路线的命门）**：
+    v17 逻辑层三个全 `undefined` ✅，视图层两个「未回传」❌、图空白；
+    v18 对照实验：**页面级 renderjs 已执行（document=object，节点已改写），组件级未执行** → 病因定死为“壳放错了层”，而不是平台不支持；
+    v19 已把壳搬成页面内联（`lab.vue` 的 `module="rc"`）并删除 `bar-chart.vue`。**待 v19 真机确认三件事**：echarts 能否 init（探针行会直接报 `typeof echarts`）、
+    图能否画出（`:change:prop` 通不通）、点柱子 `pickText` 会不会变（callMethod 能不能送到新增的选项式桥接块）。
   - 验收：《跨端能力矩阵》表 + 截图；并输出一行结论 —— **预检测误报会隐藏可用选项，故候选固定全列，不采用预检测**
   - 已确认的事实（无需再证）：私有 scheme 等于直接指定 App，系统不会出现多选列表；系统选择器只对通用 `geo:` 生效，而 `geo:` 表达不了「起点 + 终点 + 出行方式」；iOS 只有单 App 确认框
 - [x] **T2.4** 选择链实现 `0.5d` —— **v15 代码侧完成，真机行为待 T2.2 / T2.3**
@@ -149,7 +155,7 @@
 - [ ] **T3.1** 纯 div + 绝对定位画柱状图 —— 理解 band / linear scale、ticks、内外边距 `0.4d` —— **v16 降为学习项**：概念侧已由 `chart.js` 的 `niceTicks` / `entityKey` / `baseline` 以纯函数实现并有断言；手写壳不必做，除非要绕开 echarts 体积
 - [ ] **T3.2** 同一张图用 **SVG** 重画（`viewBox`、`path` 指令、轴标签），顺手画折线 `0.6d` —— **v16 降为学习项**（echarts 自带 SVG renderer，真机若因 canvas 模糊可回来取这条路）
 - [ ] **T3.3** 同一张图用 **Canvas** 重画（立即模式、每帧重绘、`devicePixelRatio` 高清模糊、`requestAnimationFrame` 动画）`0.7d` —— **v16 降为学习项**，但**其中一条转为实测必修**：`devicePixelRatio` 高清模糊在 App webview 里到底会不会出现，属 T2.3 探针顺带要看的东西
-- [ ] **T3.4** ~~Canvas 上手动实现点击命中~~ → **v16 由选型消解**：ECharts 直接给 `params.dataIndex`，`bar-chart.vue` 靠它回查 `spec.bands[i]`
+- [ ] **T3.4** ~~Canvas 上手动实现点击命中~~ → **v16 由选型消解**：ECharts 直接给 `params.dataIndex`，v19 起由 `lab.vue` 页面级 renderjs 块拿它回查 `spec.bands[i]`（原先在 `bar-chart.vue`，已删）
   - ~~**下钻的唯一技术风险点，必须早暴露**~~ → 风险转移：现在的命门是 **App 端 renderjs 是否真能执行、echarts 能否 init**（⑤ 段探针就是为这条设的；v17 已点过，结果见下面两条）
   - **前提是不自己拿下标去反查数据**：`dataIndex` 必须落到与渲染同一次排序的 `spec.bands` 上，否则重犯 T2.4 那个“文案显示高德、点下去跳腾讯”的同源错
   - **定位修正（v10）仍成立**：若下钻改走表格明细聚合（T5.5），本条彻底不需要
@@ -275,7 +281,8 @@
 - **地图跳转排在图表之前**：会议第 16 行写死的硬需求、零外部依赖；图表还牵扯协议，先做确定能交付的。
 - **原 T0.3（manifest 白名单）已删**：包可见性限制的是「查询」，`startActivity` / `openURL` 的隐式拉起不受限（`mapJump.js` 第 31–34 行注释已记录该结论）。删掉后阶段 1、2 不再被「改 manifest → 重新云打包 → 重装」阻塞。
 - **T3.4 不能后置**：~~命中测试一旦在目标端拿不到 dataIndex，下钻方案整体重估~~ —— **v16 改判**：选型 ECharts 后 `dataIndex` 由库给，本条不再是风险；但“不能后置”这个判断**本身仍成立，只是换了主体** ——
-  现在的早暴露项是 **App 端 renderjs 可用性**（已做成 lab ⑤ 段探针），它一旦不行，图表下钻路线整体重估（退路：回 DOM/CSS 壳 或 只走表格明细 T5.5）。
+  现在的早暴露项是 **App 端 renderjs 可用性**（已做成 lab ⑤ 段探针）。**v19 已定死：探针证明页面级 renderjs 可用、组件级不可用**，所以“图表下钻路线整体重估”这个触发条件**没被命中**（重估的是壳的位置，不是选型）。
+  但早暴露项本身仍没结完：echarts 能否 init 与 callMethod 能否送到，要等 v19 真机。退路（回 DOM/CSS 壳 或 只走表格明细 T5.5）仍挂着，但**现在没有理由启用它**。
 
 **总量**：约 **14 人日 / 3 周**（含 1 天缓冲）
 
@@ -320,7 +327,8 @@ T0.2 各家 key 与配额摸底 → T2.1 注册表 → T4.2 markdown-it 对照 �
   - ~~仍然只让 AI 写零外部依赖、可被断言网住的纯函数工具层~~ → **v16 修正表述**：仍然只让 AI 写**可被断言网住**的纯函数工具层，
     但“零外部依赖”已不成立（`chart.js` 引入了 echarts 这个 npm 包）。真正的约束从“有没有依赖”改为 **“代码错了能不能当场测出来”**：
     纯函数层错了 Node 跑一下就红；渲染壳错了要到真机才暴露。所以 AI 产出允许碰 echarts，**但必须满两条**：
-    ① 只能碰在 renderjs 壳里，② 壳里不得有业务判据（数字/聚合/key 全归 `chart.js`）。本仓库的 `app-service.js` 里 `zrender` 0 次就是这条的回归证据
+    ① 只能碰在 renderjs 壳里，② 壳里不得有业务判据（数字/聚合/key 全归 `chart.js`）。本仓库的 `app-service.js` 里 `zrender` 0 次就是这条的回归证据。
+    **v19 追加一条硬条件**：③ 这个壳必须**内联在页面里**，不能做成 `.vue` 组件 —— 真机实测组件内的 renderjs 块不执行
   - 补偿措施不能省：逐行注释 + `docs/learn-*.md` + 断言。**新增断言的理由在 v13 变了**：不再是为了自证“我没抄”，而是断言集是**唯一能跟着代码一起搬进新仓库的防退化机制** —— 注释会被改写、文档会被略读，只有断言是硬性的——在新仓库里跑不过就是跑不过
   - ✅ 真正新增的代价不是“AI 写的”，而是**本仓库至今没有一份给 AI 看的移植入口**（见 T7.5）；在那之前，“用 AI 仿样板”这句话还只存在你脑子里，不存在任何文件里
 - ❌ 卡片上显示距离/预计耗时 —— 项目不自研路线规划，这些数据只有目标地图 App 内部有，属于要不到的接口
@@ -376,3 +384,4 @@ T0.2 各家 key 与配额摸底 → T2.1 注册表 → T4.2 markdown-it 对照 �
 | v16 | 2026-12-01 | **图表选型定案 ECharts，阶段 3 改判，T4.4 交付**：用户先问“下钻做成柱状图、考虑可移植性选什么技术栈”，我推荐“CSS/DOM 柱状图 + 纯函数 spec 层、不引库”并给出论据；用户贴 ECharts 官网材料反驳后，**我承认自己上一轮“ECharts 在 App 端 ❌，因为 jscore 没有 document”这句证据强度超标**（把推断当结论写进了表格），降为“待实测”；随后用户直接定案 ECharts。**本轮真正查清的是跨层边界**：回答“vue3 用 document 存取吗”时读了 renderjs 官方文档，得到三条硬约束（**vue3 项目不支持 `script setup`** / 不建议直接 import 大型库 / `$ownerInstance.callMethod()` 只能调逻辑层**选项式** methods），并据此第二次修正自己：App-vue 的逻辑层与视图层本来就是**两个分离的 JS 引擎**，视图层是 webview、有真 DOM —— 所以 renderjs 从一开始就是唯一答案，要验的是“renderjs 在不在这台机器上执行”，不是“要不要用它”。**交付四件**：`src/utils/chart.js`（255 行，纯函数 `table → spec → option`）、`chart.spec.js`（**45 条**）、`scripts/mutate-chart.mjs`（6 个变异）、`src/components/bar-chart/bar-chart.vue`（163 行，renderjs + 选项式**双 script 块**），lab 页新增 **⑤ 段**（与 ④ **共用同一个 drill 实例**，所以图与表是同一份 spec 的两个壳、点柱子 = 点行；附六行跨层能力探针）。`npm i echarts` 已入 dependencies。**数字**：`check` 138 → **183 / 0 / 1**，`check:port` 32 → **37 / 0**（+5：chart.js 与 chart.spec.js 存在性、纯度、断言条数≥ 45、`check:chart` 脚本），`mutate:chart` **6 个变异全被抓到**。**一处取证方式上的自我纠正（v16 补）**：我原本拿“跑完 `git diff src/utils/chart.js` 为空”当复原证据，而 **chart.js 是未跟踪的新文件，`git diff` 对它恒为空** —— 那是假证据（换了个不会红的地方看）。已改成脚本自己逐字节比对（`mutate-chart.mjs` 末尾的 `restored`），不一致就退码 1；现跑现返“chart.js 已逐字节复原。”**架构主张拿到产物级证据**：H5 与 App 构建均 Build complete（确认 `script setup` 页面引用选项式 renderjs 组件可共存），且 `app-service.js` 里 `zrender` **0 次** / `app-renderjs.js`（512,524 字节）里 **25 次** —— echarts 全在视图层、`chart.js` 全在逻辑层。**三个真错全部由断言当场抓出（不是目视）**：① `toNumber('90%')` 返回 **0.9 而不是 90**，而我给这类列标了 `unit:'%'` → 静默错 100 倍（实现 bug，加 `scale`/`rawValue`/`y.scale` 修正）；② 断言自己的 bug：`diffKeys` 里 `.find(Boolean)` 对空字符串返回 undefined → “全字段可序列化”恒假却打印出自相矛盾的结论；③ **我拍的量级阈值 1e6 与实测 436092 不符** —— 违反 v14 已定的“先量后钉”，改成跨源独立重算而不是靠我记住一个数。**一条方法论升级（同时补 v14 的账）**：`mutate:chart` 初跑时 key 变异是靠“spec 自身抛异常”被抓的，那是低质量覆盖（断言集一条没跑完）；根因是断言里写了 `spec.bands.find(...).value`，加 `bandOf()` 兼容取值后同一个变异被 **12 条具体断言**抓到 —— **凡“靠异常抓到变异”都要这样重做一遍**。另：`mutate-chart.mjs` 必须做源码级变异（而非 v15 的运行时变异），因为 ESM 的 `function`/`const` 导出绑定是只读的，`m.entityKey = ...` 只会抛 TypeError，已写进文件头注释。**工具与安全侧**：L1 扫描报 HIGH `eval('typeof '+k)` → 改为直接 `typeof document`（typeof 对未声明全局标识符本就安全），顺带删空实现 `onEnv2`、新增 `findFns()` 检出跨层丢函数。**环境记账**：`npm i echarts` 报 EBADENGINE —— `@dcloudio/*` 要求 Node ≥ 22.12.0，当前 v20.19.0（既有问题，非本轮引入，构建仍过）。**证据边界（必须随结论一起说）**：① 真机零证据 —— ⑤ 段探针一次也没点过，App 上若显示「未回传」则说明 renderjs 未执行、此路不通（属 T2.3 欠账）；② echarts 走的是 import 而非官方推荐的动态 script 注入，视图层体积真机表现未验；③ mock 依旧自造。**本轮没做的事**：折线/饼环类型推断（原 T4.4 的另一半）、多系列、`universalTransition` 跨层 morph（已显式关闭 —— 下钻是“一个裂成一堆”，默认 morph 会说谎）。文档同步：阶段 3 四条降为学习项、T4.4 标完成并写清与原判差别、已锁前提新增第 6 条（并修正“全部零依赖”这句话）、「仍然别做」里的 ECharts 一条与 AI 一条解除/修正、`porting-checklist.md` 第 0/1/2/4/5/6/7/8 节同步 |
 | v17 | 2026-12-01 | **实验台入口从开场白小字改为首页顶部常驻条**：用户反馈“入口我没找到”。这不是样式问题而是结构问题 —— 旧入口是个 `navigator` 放在 `scroll-view` **里面**的开场白块尾部，22rpx 蓝字，消息一发就顶出视线。现移到 `scroll-view` **外面**作为 `.chat-page` 的第一个子节点（flex column + `height:100vh` 下自然常驻不滚动），文案里直接带上 `⑤ 下钻柱状图 / 三家唤起 / 断言集` 让人知道里面有什么；旧的 `.welcome-lab` 样式已删（否则会留一段死 CSS）。**自验**：H5 与 App 均 Build complete，产物时间戳已重看（11:31:35），`app-service.js` 里 `lab-bar` 4 次 / `实验台 · 内部验证页` 1 次 / `welcome-lab` **0 次**（确认旧写法真被替换而不是两处并存）。**本轮没动代码逻辑**：入口开关仍由 `config.js` 的 `SHOW_LAB_ENTRY` 控制，发正式包的清理三步不变；⑤ 段本身的真机探针依旧零证据（v16 的账未结） |
 | v18 | 2026-12-01 | **真机探针回传，拿到第一批硬证据，并据此把病因拆成可判定的对照实验**：用户截图显示 ⑤ 段逻辑层 `document`/`window`/`requestAnimationFrame` **全为 `undefined`**，而 `104 行 → 8 柱` 与周期维度警告正常出现 —— 这同时证伪了两个猜测：分层架构成立（`chart.js` 真跑在 jscore 里），而“App 用不了 echarts”也不是因为逻辑层。**断的是视图层**：两行探针均「未回传」、图空白。关键修正：上一轮我把「未回传」直接读成“renderjs 未执行”，但这个值**同时兼容两种病因相反的病** —— ① renderjs 真没跑；② renderjs 跑了但 `callMethod` 送不到（官方文档：只能调逻辑层**选项式** methods，而 `lab.vue` 是 `script setup`）。修法相反，所以本轮造了一对**不依赖 callMethod 的 DOM 探针**：`lab.vue` 新增页面级内联 `<script module="probe" lang="renderjs">`（只改 DOM 文字），`bar-chart.vue` 的 `mounted` 先写 `#bc-probe` 文字再走 callMethod（顺序很关键，不能让待验项挡在前面），`apply()` 里再补一个 `apply✓` 标记 —— 一次截图即可三选一判定。**同时修掉一处官方禁止写法**：renderjs 注意事项明写不支持 `beforeDestroy/destroyed/beforeUnmount/unmounted`，而 `bar-chart.vue` 原先正写着 `beforeUnmount` 做 `dispose`（已删，改为随 webview 回收；这本身可能就是初始化失败的原因，属变量之一）。**取证方式上又抓出自己一处错**：数产物里的中文串时 `已执行` 得到 0 次，差点误判“代码没打进去”—— 实际是 terser 把 `app-renderjs.js` 的中文输出成 **大写 `\uXXXX` 转义**（`\u5DF2\u6267\u884C`），而 `app-service.js` 保留原文；改用 ASCII 标识符后确认两个 renderjs 块均在视图层（`bc-probe` 2 / `writeFallback` 3 / 转义形式的“已执行” 2）。**另勘误一处旧数字**：v16 写的“`app-renderjs.js` 里 `zrender` 25 次”本轮同路径重测为 **6 次（忽略大小写）**，无法复现 —— 结论（分包成立）不变，但旧数字是“凭记忆写”的代价，已改成可复现命令写进文档。**自验**：`check` 183/0/1 不变，H5 与 App 均 Build complete（页面级 renderjs 与 `script setup` 共存能编译，这本身是一条新事实），产物时间戳 11:39:59 已重看。**仍未解决**：图能不能画出来，要等下一次真机截图；本轮结论仍只到“代码侧 + 编译侧 + 一张静态截图”。文档同步：前提 6 重写证据状态、T2.3 新增④、T3.4 补 v17 结果、T4.4 验收标“尚未成立”、`porting-checklist.md` 第 1/2/6/8 节同步（含新增一条“grep 产物中文会被转义”的工具陷阱与 renderjs 第四条硬约束） |
+| v19 | 2026-12-01 | **病因定死：组件内 renderjs 不执行，页面内联才执行 —— 壳从组件搬进页面，`bar-chart.vue` 已删**。用户两张真机截图正好命中 v18 判定表的第一行：**页面级探针“已执行（document=object，节点已改写）”，组件级探针“未执行”**。这推翻了我 v16 写下的“库只能出现在 renderjs 视图层”里隐含的“做个组件包起来”直觉，也给出官方那句「目前仅支持内联使用」的确切含义：**组件里的 renderjs 块不算内联，会被编译器直接忽略**（不是报错，是静默丢掉 —— 又一个静默位）。**同时必须说一句：“echarts 在 uni-app vue3 上兼容性差”这个结论不成立** —— 旧截图里“视图层 echarts = 未回传”来自一个从未执行过的块，那个 `typeof echarts` 一次也没求值过；echarts 至今仍是零证据，只是现在它跟 renderjs 一起被放到了已证实可用的那一层。**交付**：① `lab.vue` 新增页面内联 `<script module="rc" lang="renderjs">`（ echarts 按需引入 + init + `setOption(opt,true)` + formatter 补回 + `findFns()` 反查丢函数 + 点击回传 dataIndex）；② 新增**选项式桥接块** `<script>`（`chartHooks` 模块级变量）—— 因为官方硬约束“callMethod 只能命中选项式 methods”而本页主体是 `script setup`，不桥接则点柱子会静默落空；③ 探针不再依赖 callMethod，直接把 `typeof document / echarts / canvas` 写进 DOM（沿用 v18 那条“待验项不能当自己的证据”的做法）；④ 删 `bar-chart.vue`（191 行）并重写 `check-port.mjs` 对应提示（它旧文案里“未回传说明 renderjs 没执行、此路不通”是错的归因，已删）。**新增一条编译期事实**：`<script>` + `<script setup>` + `<script lang="renderjs">` 三块并存可编译（双端 Build complete）；产物分层用 ASCII 标识符重验（v18 教训）：`chart-dom` 2/2、`onChartPick|Env|Err` 各 1/1（逻辑层是方法名、视图层是 callMethod 目标串）、`zrender` service=0 / renderjs=5、`echarts.init` 与 `setOption` **只在 renderjs**。**自验**：`check` 183/0/1、`check:port` 37/0（提示文案已换，条数不变）、H5 与 App 均 Build complete，产物时间戳 11:49:43。**本轮仍未回答的**（只能等下一次真机）：echarts 能否 init、`:change:prop` 首次触发能不能画出图、callMethod 能不能送到桥。这三件事失败时长得各不相同（图空白 / 红字报错 / 点不动），所以一轮就能定。**方法论收获**：v18 那个对照实验是本轮唯一能三选一定死病因的原因 —— 上一轮我只加了一行探针就说“此路不通”，那是在一个值上同时读两种相反病因；**待验项不能当自己的证据，也不能当别人的罪证**。文档同步：前提 1/6/7、T2.3 ④、T3.4、「依赖与顺序理由」的 T3.4 条、「仍然别做」的 AI 硬条件加第③条、`porting-checklist.md` 第 0/1/2/5/6/8 节同步 |
