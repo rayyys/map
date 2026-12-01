@@ -16,6 +16,8 @@
  *   3. **轴必须包含 0**。截断轴会把 5% 的差画成两倍高。
  *      非负数据时下限就是 0；含负值时下限要向下包住它（恒给 0 会把负柱整条裁掉，
  *      看上去就像「没有数据」），这两件事不矛盾 —— v21 才把它区分开。
+ *   4. **「不可求和」不等于「是百分数」**。agg=ratio 只能说这列要取均值；
+ *      要不要 ×100、要不要标 %，得看格子里有没有 % —— v24 把「客单价 62.7 元」画成 6,270% 就是混了这两件。
  *
  * 零 DOM / 零 uni.*，只依赖同目录的纯函数模块，可被 Node 直接 import（断言依赖这点）。
  */
@@ -111,8 +113,18 @@ export function buildBar(table, opts = {}) {
 	 * 投影交给 toEChartsOption 读 spec.animation.enabled 直接 TypeError。
 	 */
 	const mode = yAgg.agg === 'ratio' ? 'avg' : VALUE_AGG[yAgg.agg] || 'sum'
-	const scale = yAgg.agg === 'ratio' ? 100 : 1
-	const unit = yAgg.agg === 'ratio' ? '%' : ''
+	/**
+	 * ★ scale / unit 不能只看列名 —— v24 写 docs/learn-chart.md 时量出来的真 bug。
+	 * `inferAgg` 的名字规则把「客单价」「人均」这类列判成 ratio，那一半是对的（它们**不可求和**）；
+	 * 错的是这里原先把 ratio 直接等价成「值要 ×100 并标 %」。客单价的格子里没有 % 号（`62.7` 是元），
+	 * 于是柱高被放大 100 倍、Y 轴印成「6,270%」—— 静默错，两列数据看着都“正常”。
+	 * 判据必须分开：**「不可求和」由列名 + 值形态共同决定，「是百分数」只由值形态决定**。
+	 * `toNumber` 已经在每个格子上记了 `ratio` 位，所以这里去数格子而不是猜列名。
+	 */
+	let scale = 1
+	let unit = ''
+	let numCells = 0
+	let pctCells = 0
 
 	// 1. 按实体分组。真实体量下每张表是 实体 × 13 周（143 行 = 11 个城市），
 	//    直接画会得到 143 根柱子并让人以为有 143 个分支 —— 必须先折叠。
@@ -126,7 +138,11 @@ export function buildBar(table, opts = {}) {
 			groups.set(key, g)
 		}
 		const c = toNumber(row[yi])
-		if (c) g.vals.push(c.value)
+		if (c) {
+			g.vals.push(c.value)
+			numCells++
+			if (c.ratio) pctCells++
+		}
 		if (pci >= 0 && row[pci] != null) g.periods.push(String(row[pci]))
 	}
 	if (groups.size === 0) {
@@ -143,17 +159,32 @@ export function buildBar(table, opts = {}) {
 	}
 
 	// 2. 聚合取值。这里必须说破两件事：率值不能求和、周期维度会丢失。
-	//    （mode / scale / unit 已在上面算好）
+	//    （mode 在上面已定；scale / unit 要等扫完格子才能定，见下面 ★ 那条）
 	/**
-	 * ★ 量纲修正：`toNumber('90%')` 给的是 **0.9** 而不是 90（mdparse 把 ratio 存成 0~1 小数），
+	 * ★ 量纲修正：`toNumber('90%')` 给的是 **0.9** 而不是 90（mdparse 把带 % 的格子存成 0~1 小数），
 	 * 而轴与文案要按百分数说话。不在这里放大，就会画出高度 0.85 的柱子配「0.85%」的标签 ——
 	 * 静默错 100 倍，且 H5 与 App 上都长得很正常。原值仍留在 bands[].rawValue。
+	 * ⚠ 但放大的前提是这个列**真的**是百分数（格子里有 %）：只凭列名判 ratio 会把「客单价 62.7 元」
+	 * 放大成「6,270%」—— v24 就是靠这个反向例子把它抖出来的。
 	 */
 	if (yAgg.agg === 'ratio') {
 		warnings.push(
 			`「${yAgg.name}」是率值列，已按**未加权简单均值**汇总 —— 它不等于加权真值` +
 			`（实测杭州表 130 行：简单均值与加权值可差数个百分点），要准确值必须回明细用分子/分母各自求和`
 		)
+		if (numCells > 0 && pctCells === numCells) {
+			// 格子真的带 %（完成率那类）：才放大 100 倍并给轴加 %
+			scale = 100
+			unit = '%'
+		} else {
+			warnings.push(
+				`「${yAgg.name}」只因列名被判为不可求和（取均值），格子里没有 % 号 —— ` +
+				`柱高按原值给（不 ×100）、轴不加 %。要带单位得由后端在列名或 agg 里明说`
+			)
+			if (pctCells > 0) {
+				warnings.push(`本列只有 ${pctCells}/${numCells} 个格子带 %，形态混杂 —— 一律按不带 % 处理，请核对数据源`)
+			}
+		}
 	}
 	if (pci >= 0) {
 		warnings.push(

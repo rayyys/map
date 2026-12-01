@@ -127,6 +127,12 @@ export function inferAgg(table) {
 		const isTextField = /(备注|说明|注释|编号|编码|ID|号码|日期|时间|周次|批次|地址|联系人)/i.test(name)
 		let agg = 'label'
 		if (isNum && !isTextField) {
+			/**
+			 * ⚠ `agg: 'ratio'` 只声明一件事：**这列不可求和，要取均值**。
+			 * 它推不出「这列是百分数」—— 两个来源（值全带 % / 列名关键词）里只有前者能保证。
+			 * 下游若把 ratio 等价成 ×100 并标 %，就会把「客单价 62.7 元」画成 6,270%（v24 实际踩过，
+			 * 记在 chart.js 与 docs/learn-chart.md 第十一节第 14 条）。要分辨就读每格的 `toNumber().ratio` 位。
+			 */
 			if (ratio > 0 && ratio === numeric) agg = 'ratio'
 			else if (/(率|占比|人均|均值|单价|客单|密度|时长)/.test(name)) agg = 'ratio'
 			else if (/(均|平均)/.test(name)) agg = 'avg'

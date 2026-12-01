@@ -3,6 +3,7 @@
 配套代码：`src/utils/mdparse.js`、`src/utils/drill.js`、`src/mock/drillDoc.js`、
 `src/utils/__tests__/drill.spec.js`、`src/pages/lab/lab.vue` 第 ④ 段。
 跑法：`npm run check:drill`，或开 H5 进实验台点「运行下钻断言」+ 直接点表格行。
+配套阅读：同一份数据怎么变成一张能点的柱状图，在 `docs/learn-chart.md`（⑤ 段，含「为什么中间要隔一层 spec」）。
 
 > **先说清楚这份文档的证据边界**：`drillDoc.js` 里那份 md 是**我自己编的**，不是后端产出。
 > 它只能证明「后端若给成这种形态，前端能吃下并做出下钻」，

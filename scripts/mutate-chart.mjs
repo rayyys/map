@@ -5,7 +5,7 @@
  *
  * 为什么这个文件要**改源文件**，而 mutate-providers.mjs 不用：
  * providers 的守卫盯的是 PROVIDERS / MODE_MAP 这类**导出对象的数据**，运行时改属性就够；
- * chart.js 的守卫全在函数内部（entityKey 的实现、canMorph 的比较式、scale 的三元），
+ * chart.js 的守卫全在函数内部（entityKey 的实现、canMorph 的比较式、scale 的格子形态判据），
  * 而 ESM 的 function/const 导出绑定是**只读**的，`m.entityKey = ...` 只会抛 TypeError。
  * 所以这里只能做源码级替换 —— 代价是必须保证复原，见下方 finally 与 exit 兜底。
  *
@@ -36,8 +36,20 @@ const MUTATIONS = {
 	ratio_summed: [
 		[/const mode = yAgg\.agg === 'ratio' \? 'avg' :/, "const mode = yAgg.agg === 'ratio' ? 'sum' :"]
 	],
-	// 守卫：量纲自洽（'90%' 是 0.9，不放大就静默错 100 倍）
-	ratio_not_scaled: [[/const scale = yAgg\.agg === 'ratio' \? 100 : 1/, 'const scale = 1']],
+	// 守卫：量纲自洽（'90%' 是 0.9，不放大就静默错 100 倍）。v24 改了锚点：scale 不再由一行三元给出
+	// ⚠ 锚点不能跳行写：本仓库源文件是 CRLF，`\n\t` 永远匹不上（首轮就是这里“注入失败”假报成守卫有效）
+	ratio_not_scaled: [[/scale = 100/, 'scale = 1'], [/unit = '%'/, "unit = ''"]],
+	// 守卫：★ v24 的真 bug 本体 —— 「不可求和」被当成「是百分数」，凭列名就 ×100 标 %
+	scale_from_name_only: [
+		[/let scale = 1/, "let scale = yAgg.agg === 'ratio' ? 100 : 1"],
+		[/let unit = ''/, "let unit = yAgg.agg === 'ratio' ? '%' : ''"]
+	],
+	// 守卫：不数格子（等于判据退化回只看列名）
+	pct_cells_not_counted: [[/if \(c\.ratio\) pctCells\+\+/, 'if (false) pctCells++']],
+	// 守卫：全带 % 的判据不能写反（写成 false 就是「完成率那半边全塌」）
+	pct_branch_disabled: [[/if \(numCells > 0 && pctCells === numCells\) \{/, 'if (false) {']],
+	// 守卫：形态混杂必须报警，不能静默按其中一种画
+	mixed_form_silent: [[/if \(pctCells > 0\) \{/, 'if (false) {']],
 	// 守卫：轴下限必须含 0（截断轴会把 5% 的差画成两倍高）。v21 改了锚点：min 不再读 baseline
 	baseline_truncated: [[/min: spec && spec\.axisMin != null \? spec\.axisMin : 0,/, 'min: null,']],
 	// 守卫：option 可 JSON 往返（App 端经 renderjs 序列化会把函数静默丢掉）

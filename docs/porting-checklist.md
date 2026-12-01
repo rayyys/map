@@ -28,9 +28,9 @@
 | 文件 | 行数 | 对外 API | 搬过去必须一起带的东西 |
 |---|---|---|---|
 | `src/utils/transform.js` | 197 | `bd09ToGcj02` / `gcj02ToBd09` / `wgs84ToGcj02` / `gcj02ToWgs84` / `convert` / `outOfChina` + 6 个常量 | 零依赖，可单独搬 |
-| `src/utils/mdparse.js` | 231 | `parse` / `splitRow` / `isDivider` / `parseAligns` / `toNumber` / `inferAgg` | 零依赖 |
+| `src/utils/mdparse.js` | 237 | `parse` / `splitRow` / `isDivider` / `parseAligns` / `toNumber` / `inferAgg` | 零依赖 |
 | `src/utils/drill.js` | 213 | `createDrill` / `buildIndex` / `normLabel` / `childOf` / `enter` / `popTo` / `distinctEntities` / `drillableCount` / `naiveSum` / `weightedRatio` | `import { toNumber } from './mdparse.js'`（相对路径，同目录） |
-| `src/utils/chart.js` | 399 | `buildBar` / `toEChartsOption` / `canMorph` / `morphState` / `pickBand` / `EMPTY_SPEC` / `fmtValue` / `overlapRatio` / `entityKey` / `pickColumns` / `niceTicks` / `periodColIndex` / `MAX_ANIM_BANDS` | `mdparse.js` + `drill.js`（相对路径）。**它不 import echarts**，所以选型可逆、断言网能在 Node 直跑；`toEChartsOption` 的输出必须 JSON-safe。`EMPTY_SPEC` / `pickBand` / `morphState` / `fmtValue` 是 v21 自检新增的导出口，缺一个就说明搬漏了（`check:port` 有专条盯它） |
+| `src/utils/chart.js` | 430 | `buildBar` / `toEChartsOption` / `canMorph` / `morphState` / `pickBand` / `EMPTY_SPEC` / `fmtValue` / `overlapRatio` / `entityKey` / `pickColumns` / `niceTicks` / `periodColIndex` / `MAX_ANIM_BANDS` | `mdparse.js` + `drill.js`（相对路径）。**它不 import echarts**，所以选型可逆、断言网能在 Node 直跑；`toEChartsOption` 的输出必须 JSON-safe。`EMPTY_SPEC` / `pickBand` / `morphState` / `fmtValue` 是 v21 自检新增的导出口，缺一个就说明搬漏了（`check:port` 有专条盯它） |
 | `src/utils/providers.js` | 429 | `PROVIDERS` / `MODE_MAP` / `MODE_LABEL` / `CANONICAL_COORD` / `WEB_ITEM_LABEL` / `toProviderCoord` / `findProvider` / `resolveMode` / `buildSheetItems` / `buildSheetIds` / `openMapPicker` | `transform.js` + `constants.js`（都是相对路径）；**`direction/marker/webFallback` 可直接搬，`openMapPicker` 里的 URL 参数属文档值未经真机验证** |
 | `src/utils/constants.js` | 13 | `URI_SRC` | 必须与 `providers.js` 同批搬：它的存在就是为了 `providers.js` 能避开 `@/` 别名（见第 6 节） |
 | `src/utils/__tests__/providers.spec.js` | 198 | `run() → 44 条` | `providers.js` + `transform.js`；**零 uni / 零 DOM，可在 Node 直跑** |
@@ -38,8 +38,8 @@
 | `src/utils/__tests__/transform.spec.js` | 142 | `run() → 15 条`（14 通过 + 1 待补） | 待补那条等 T1.2 的外部真值 |
 | `src/utils/__tests__/drill.spec.js` | 173 | `run() → 33 条` | `src/mock/drillDoc.js`（88 行：`DEMO_DOC` 52 行三层样例 + `EDGE_DOC` 边界样例） |
 | `src/utils/__tests__/bigdoc.spec.js` | 367 | `run() → 54 条` | `src/mock/weekly-report.{md,js}`。第十二组（6 条）是 v23 补的**夹具质量闸** —— 断的不是前端行为而是 mock 本身离散度，改生成器任何数值公式都要回来重跑它 |
-| `src/utils/__tests__/chart.spec.js` | 445 | `run() → 88 条` | `chart.js` + `src/mock/weekly-report.md`（夹具走 `parse()` 现算，不手填 agg）。十四节是 v21 自检补的 43 条 |
-| `scripts/mutate-chart.mjs` | 153 | `npm run mutate:chart`，20 个变异逐个验守卫 | 与 `chart.spec.js` 同批。**它改的是源文件**（ESM 导出绑定只读，运行时改属性会抛 TypeError），脚本**自己**在末尾逐字节比对原内容并在不一致时退 1 —— 别拿 `git diff` 当复原证据（未跟踪的新文件对它恒为空） |
+| `src/utils/__tests__/chart.spec.js` | 512 | `run() → 97 条` | `chart.js` + `src/mock/weekly-report.md`（夹具走 `parse()` 现算，不手填 agg）。十四节是 v21 自检补的 43 条，十五节是 v24 补的 9 条（率值 ≠ 百分数） |
+| `scripts/mutate-chart.mjs` | 165 | `npm run mutate:chart`，24 个变异逐个验守卫 | 与 `chart.spec.js` 同批。**它改的是源文件**（ESM 导出绑定只读，运行时改属性会抛 TypeError），脚本**自己**在末尾逐字节比对原内容并在不一致时退 1 —— 别拿 `git diff` 当复原证据（未跟踪的新文件对它恒为空） |
 | `scripts/mutate-data.mjs` | 145 | `npm run mutate:data`，5 个变异逐个验离散度守卫 | 与 `gen-mock-doc.mjs` + `bigdoc.spec.js` 第十二组同批。**它改的是生成器并且必须重跑生成**（断言读的是产物 `weekly-report.js`，不是生成器源码），所以 try/finally 里要复原三个文件：生成器 + md + js，末尾逐字节比对 —— 顺带它也是「生成器确定性」的证据：跑完一圈产物应当与开工前完全一致 |
 | `src/pages/lab/lab.vue` 里的两个块 | — | 页面内联 `<script module="rc" lang="renderjs">` + 选项式桥接 `<script>` | **图表壳本体（v19）**，也是本清单里唯一有 npm 依赖的一件（要 `npm i echarts`）。它不受第 0 节第 1 条约束，但**必须内联在页面里，不能做成组件**（v19 真机实测：组件内 renderjs 块不执行）。另需一个选项式 `<script>` 块接 callMethod，因为 callMethod 只认选项式 methods |
 | ~~`src/components/bar-chart/bar-chart.vue`~~ | — | **v19 已删除** | 旧方案：把 renderjs 壳做成 `.vue` 组件。**它编译得过、不报错，但 App 真机上整个块不执行**（v18 对照实验证实）。删它是为了不让搬运者拷一个看上去很正常的错件 —— 要看正确写法请看 `lab.vue` |
@@ -101,6 +101,8 @@
 
 下面每一条都是**丢了不会报错、只会让数字悄悄错**的。`npm run check:port` 逐条做了行为断言，
 本节说明「为什么它值得被守」。
+⚠ 第 11–19 条属于图表路线（下钻柱状图），它们的成因、现场数字与 bug 时间线在 `docs/learn-chart.md`；
+表格下钻那半圈（第 1–10 条居多）的对应文档是 `docs/learn-drill.md`。清单是索引，那两份才是解释。
 
 1. **`toNumber` 必须锚定，且必须用整格转数**。
    写成 `body.match(/-?\d+(\.\d+)?/)` 再取 `m[0]` 的话，`'W38' → 38`、`'1号仓' → 1`、`'2小时' → 2`
@@ -175,9 +177,16 @@
     正解：`toEChartsOption` 不输出任何函数，需要函数的东西（formatter）在 renderjs 层补上；`lab.vue` 的 `rc` 块另有 `findFns()` 反向检出漏网的函数。
     通用形式：**任何跨层传递的配置，先问一遍「JSON 往返后键路径还全等吗」。**
 
-13. **量纲与基线：率值列要 ×100 且聚合只能 avg，轴必须含 0**。
+13. **量纲与基线：率值列聚合只能 avg，轴必须含 0**。（“要否 ×100”于 v24 被推翻了半句）
     `toNumber('90%')` 给的是 **0.9 而不是 90**；若列元信息写着 `unit: '%'` 而柱高仍是 0~1 小数，图上就会标成「0.9%」—— 静默错 100 倍。
-    **这不是假想**：本轮写 `chart.js` 时就是这么错的，由量纲自洽断言当场抓出（修法是 `scale = agg === 'ratio' ? 100 : 1`）。
+    **这不是假想**：本轮写 `chart.js` 时就是这么错的，由量纲自洽断言当场抓出。
+    但当时刻的修法是 `scale = agg === 'ratio' ? 100 : 1` —— **这一半 v24 被推翻了**：
+    `ratio` 的语义只是「不可求和、要取均值」，它推不出「这列是百分数」。
+    拿列名正则（率/占比/人均/单价/客单…）判出的 ratio 列里，**客单价的格子里没有 %**（`62.7` 是元），
+    于是旧实现把 62.7 元画成 **6,270%** —— 同样不报错、不崩，而完成率那列看着完全正常。
+    正解是把两条判据拆开：**「不可求和」由列名 + 值形态共同定，「是百分数」只由值形态定**
+    （`toNumber` 已在每格记了 `ratio` 位，全带 % 才放大；混杂则按不带 % 画并报警）。
+    守它的是 `chart.spec.js` 第十五组 9 条 + 4 个变异（`scale_from_name_only` 等），成因见 `learn-chart.md` 第十一节第 14 条。
     另一半是轴：`min` 交给 ECharts 自动取值会把 5% 的真实差画成两倍高 —— 这是图表路线特有的「数字对、图形骗人」。
     v21 把它说得更准：这条的真正意思是**「轴必须包含 0」而不是「下限必须是 0」**——
     恒给 0 会把负值柱子整条裁掉（亏损、环比差值这种列看上去就是「没数据」），所以有 `spec.axisMin` 向下包住负值，基线仍从 0 读。
@@ -235,10 +244,10 @@
     通用形式：**凡是“用眼睛才发现数据假”的地方，都要把它量成断言**（柱高 max/min、跨周峰谷、率值分位差、父子比），
     并用 `npm run mutate:data` 反向验证这些断言不是装饰。
 
-> `check:port` 已对第 **1–7** 条做了行为判据，对第 **11–18** 条做了结构/纯度/条数与 v21 新补的四项包络（共 44 条，全部不依赖 demo 文件；v15 由 31 → 32，v16 由 32 → 37，v21 由 37 → 42：新增 chart.js 导出面、空表投影不抛、pickBand 语义、renderjs 卸载钩子与错误落点五项，v22 由 42 → 43：第 18 条的布局回归位，v23 由 43 → 44：`mutate:data` 入口存在性）；
+> `check:port` 已对第 **1–7** 条做了行为判据，对第 **11–18** 条做了结构/纯度/条数与 v21 新补的四项包络（共 44 条，全部不依赖 demo 文件；v15 由 31 → 32，v16 由 32 → 37，v21 由 37 → 42：新增 chart.js 导出面、空表投影不抛、pickBand 语义、renderjs 卸载钩子与错误落点五项，v22 由 42 → 43：第 18 条的布局回归位，v23 由 43 → 44：`mutate:data` 入口存在性，v24 条数不变但把 chart 的阈值由 88 抬到 97）；
 > 第 8 条是结构性认识，测试守不住，只能靠本文传递 —— 搬的时候自己记得。
 > 第 **9–10** 条由 `providers.spec.js`（44 条）守着，并用 `npm run mutate:providers` 反向验过：5 个变异全被抓到。
-> 第 **11–17** 条由 `chart.spec.js`（88 条）守着，并用 `npm run mutate:chart` 反向验过：20 个变异全被抓到。
+> 第 **11–17** 条由 `chart.spec.js`（97 条）守着，并用 `npm run mutate:chart` 反向验过：24 个变异全被抓到。
 > 第 **18** 条由 `check:port` 一条文本断言守着（`.chart-back` 规则块里出现 `position` 就红），已用变异反向验过：
 > 把 `position: absolute` 塞回去 → 42/1 退码 1，改完逐字节比对 MD5 确认已复原。
 > 第 **19** 条由 `bigdoc.spec.js` 第十二组（6 条离散度断言）守着，并用 `npm run mutate:data` 反向验过：5 个变异全被抓到 → 54/0，跑完生成器与两份产物逐字节复原。

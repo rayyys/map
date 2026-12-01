@@ -48,6 +48,27 @@ const MD_RATIO = `
 | B仓 | W39 | 100% |
 `
 
+/**
+ * 「不可求和」但**不是百分数**的列 —— v24 抓出的真 bug 形态。
+ * `inferAgg` 靠列名（客单/单价/人均…）判它 ratio 是对的，错的是 chart 曾把 ratio 一律等价成 ×100 标 %，
+ * 于是 `62.7 元` 被画成 `6,270%`。这一组钉的是两件不同的事能不能分开。
+ */
+const MD_AVG_PLAIN = `
+| 站点 | 周次 | 客单价 |
+|:--|:--|--:|
+| A仓 | W38 | 60 |
+| A仓 | W39 | 70 |
+| B仓 | W38 | 20 |
+`
+
+/** 同一列里既有 `90%` 又有 `0.8` —— 形态混杂时不能假装它们是同一种量 */
+const MD_MIX_RATIO = `
+| 站点 | 完成率 |
+|:--|--:|
+| A仓 | 90% |
+| B仓 | 0.8 |
+`
+
 /** 含负值的列。下钻场景里亏损/环比差值真会出现，而轴下限以前一律给 0 */
 const MD_NEG = `
 | 站点 | 盈亏 |
@@ -440,6 +461,52 @@ export function run() {
 		JSON.stringify(toEChartsOption(sNoval).series[0].data.map((d) => [d.value, d.text])))
 	ok('text 是字符串而不是 undefined（JSON 往返不丢字段这条强不变量不能破）',
 		typeof oSum.series[0].data[0].text === 'string', JSON.stringify(oSum.series[0].data[0]))
+
+	// ---------- 十五、率值 ≠ 百分数（v24 写 learn-chart 时量出来的真 bug）----------
+	/*
+	 * 判据必须拆成两条：**「不可求和」由列名 + 值形态共同决定，「是百分数」只由值形态决定**。
+	 * 合成一条就会把「客单价 62.7 元」画成 6,270% —— 静默错，两列数据看着都正常、不报错不崩。
+	 * 这一组的来源不是「想到要测」，而是给文档写「换 Y 列会不会 reorder」这个例子时顺手量的。
+	 */
+	const tPlain = mk(MD_AVG_PLAIN)
+	const sPlain = buildBar(tPlain)
+	const oPlain = toEChartsOption(sPlain)
+	ok(
+		'前提成立：mdparse 真把「客单价」判成 ratio（否则下面全在测空气）',
+		tPlain.agg.some((a) => a.name === '客单价' && a.agg === 'ratio'),
+		JSON.stringify(tPlain.agg)
+	)
+	eq('★ 列名判 ratio 但格子里没有 % → scale 保持 1（旧实现这里是 100）', sPlain.y.scale, 1)
+	eq('★ 同理 unit 是空串，不能凭列名给轴加 %', sPlain.y.unit, '')
+	eq('柱高按原值取均值：A仓 = 65 而不是 6500', bandOf(sPlain, 'A仓').value, 65)
+	ok(
+		'必须留一条 warning 说破「只因列名被判为不可求和」（不声明就是骗人）',
+		sPlain.warnings.some((w) => /只因列名/.test(w)),
+		sPlain.warnings.join(' | ')
+	)
+	push(
+		'投影侧同步：data item 不带 %、轴没有 formatter 键、tooltip 印 65',
+		oPlain.series[0].data[0].unit === '' && oPlain.series[0].data[0].text === '65' && !('formatter' in oPlain.yAxis.axisLabel),
+		JSON.stringify({ d: oPlain.series[0].data[0], y: oPlain.yAxis.axisLabel })
+	)
+	// 反向保护：修「不要乱 ×100」最容易顺手把真的百分数列也弄坏，所以另一边必须同时钉住
+	ok(
+		'★ 反向不误伤：格子真带 % 的列仍然 ×100 并标 %（完成率那半边不能被修坏）',
+		sRatio.y.scale === 100 && sRatio.y.unit === '%',
+		`scale=${sRatio.y.scale} unit=${JSON.stringify(sRatio.y.unit)}`
+	)
+	const sMix = buildBar(mk(MD_MIX_RATIO))
+	push(
+		'★ 形态混杂（一格 90%、一格 0.8）时按不带 % 画，且必须报警',
+		sMix.y.scale === 1 && sMix.warnings.some((w) => /混杂/.test(w)),
+		`scale=${sMix.y.scale} warn=${sMix.warnings.filter((w) => /只因列名|混杂/.test(w)).join(' | ')}`
+	)
+	const sBigPrice = buildBar(bigTable, { yCol: '客单价' })
+	ok(
+		'真实周报「客单价」列落在元的量级（<1000），不是被放大 100 倍的百分数',
+		sBigPrice.y.unit === '' && sBigPrice.bands.every((b) => b.value === null || Math.abs(b.value) < 1000),
+		sBigPrice.bands.slice(0, 3).map((b) => `${b.key}=${b.value}`).join(' ')
+	)
 
 	return out
 }

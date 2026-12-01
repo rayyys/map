@@ -603,7 +603,7 @@ function runChartSpec() {
 	官方文档只说「目前仅支持内联使用」，未解释组件算不算内联 —— 现在有了确切答案：不算。
 
 	职责边界（与已锁前提 1 一致）：这一层只做 DOM / echarts / 事件，**不得出现业务判据**；
-	数字、聚合、key 全在 src/utils/chart.js，那边有 45 条断言看着。
+	数字、聚合、key 全在 src/utils/chart.js，那边有 97 条断言看着（npm run check:chart）。
 -->
 <script module="rc" lang="renderjs">
 import * as echarts from 'echarts/core'

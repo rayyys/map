@@ -239,12 +239,13 @@ if (existsSync(LAB)) {
 
 /* ================= 四、断言网本身在不在 =================
  * 只验「数量够不够」，不重跑具体期望值（那是 npm run check 的活）。
- * 阈值取本仓库现值：transform 15 行（14 通过 + 1 待补）、drill 33、bigdoc 54、chart 88。
+ * 阈值取本仓库现值：transform 15 行（14 通过 + 1 待补）、drill 33、bigdoc 54、chart 97。
  * chart 从 45 抬到 88 是 v21 自检补的：空态、轴下限、投影归位、点击载荷、morph 三态、显示口径。
+ * 再从 88 抬到 97 是 v24 写 learn-chart.md 时补的：「不可求和」不等于「是百分数」（第十五组）。
  * bigdoc 从 47 抬到 54 是 v23 补的：数据离散度（柱高差、周次峰谷、父子量级、率值带宽、不是单调阶梯）。
  * （这些数全部现场跑量出来的，不是凭记忆写的）
  */
-const SPEC_MIN = { transform: 15, drill: 33, bigdoc: 54, chart: 88 }
+const SPEC_MIN = { transform: 15, drill: 33, bigdoc: 54, chart: 97 }
 for (const [key, min] of Object.entries(SPEC_MIN)) {
 	const p = rel('src/utils/__tests__/' + key + '.spec.js')
 	if (!existsSync(p)) { push('断言网', `${key}.spec.js 可加载`, false, '文件不存在'); continue }
