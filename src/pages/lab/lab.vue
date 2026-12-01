@@ -116,8 +116,18 @@
 				</view>
 			</view>
 			<text v-if="chartSummary" class="summary">{{ chartSummary }}</text>
-			<!-- 跨层能力探针：这六行就是 ECharts 能不能用的判据，不要拿文档结论代替它 -->
-			<text class="tip">跨层能力探针（App 上「未回传」即表示 renderjs 没执行，此路不通）：</text>
+			<!-- 跨层能力探针：这几行就是 ECharts 能不能用的判据，不要拿文档结论代替它 -->
+			<text class="tip">跨层能力探针（v17 真机已拿到：逻辑层三个全 undefined，视图层两个「未回传」）：</text>
+			<!--
+				下面两行是 v18 加的**对照实验**，它们不靠 callMethod，只由视图层自己改写 DOM。
+				为什么要两个：上一轮只看到「未回传」，但这一个值同时兼容两种完全不同的病因 ——
+				① renderjs 根本没跑；② renderjs 跑了但 callMethod 送不到（官方文档：只能调逻辑层**选项式** methods，
+				而 lab.vue 是 script setup）。两者修法相反，必须先用一个不依赖 callMethod 的证据把它们分开。
+			-->
+			<text class="probe-line" id="page-probe">页面级 renderjs ：未执行</text>
+			<text class="tip">判定读法：页面行变了而图上方那行没变 → 组件内 renderjs 不支持，把图搬成页面级；
+				两行都变了但下面「视图层」仍显示未回传 → callMethod 送不到，页面需补选项式 methods；
+				两行都没变 → renderjs 整体未执行。</text>
 			<text v-for="(v, k) in envRows" :key="'e' + k" class="url">{{ k }} = {{ v }}</text>
 		</view>
 	</view>
@@ -450,6 +460,41 @@ function runChartSpec() {
 }
 </script>
 
+<!--
+	页面级 renderjs 探针（v18）。跟 bar-chart.vue 里的组件级 renderjs 做对照：
+	官方文档只说 renderjs「目前仅支持内联使用」，没说组件内算不算内联 —— 这个只能靠真机定。
+	这里**故意不走 callMethod**：页面是 script setup，没有选项式 methods，官方文档明写 callMethod
+	只能调选项式 methods；探针要的就是一个只依赖视图层自身的证据，所以它跟 callMethod 完全解耦。
+-->
+<script module="probe" lang="renderjs">
+export default {
+	mounted() {
+		let out = '页面级 renderjs ：已执行'
+		try {
+			const el =
+				document.getElementById('page-probe') ||
+				(this.$el && this.$el.querySelector && this.$el.querySelector('#page-probe'))
+			out += '（document=' + typeof document + (el ? '，节点已改写）' : '，未找到探针节点）')
+			if (el) el.textContent = out
+			else this.writeFallback(out)
+		} catch (e) {
+			this.writeFallback('页面级 renderjs ：异常 ' + e.message)
+		}
+	},
+	methods: {
+		// 万一 id 没被保留，至少要在屏幕上看见“这个块跑过”
+		writeFallback(text) {
+			try {
+				const box = document.createElement('div')
+				box.textContent = text
+				box.style.cssText = 'font-size:11px;color:#8a6d1a;background:#fff8e1;padding:3px 5px'
+				document.body.appendChild(box)
+			} catch (e) {}
+		}
+	}
+}
+</script>
+
 <style scoped>
 .lab {
 	padding: 24rpx;
@@ -472,6 +517,15 @@ function runChartSpec() {
 	font-size: 22rpx;
 	color: #999;
 	margin-bottom: 16rpx;
+}
+/* 页面级 renderjs 探针：黄底，跟图组件里那条同色，真机截图里一眼能看出变没变 */
+.probe-line {
+	display: block;
+	font-size: 20rpx;
+	color: #8a6d1a;
+	background: #fff8e1;
+	padding: 6rpx 10rpx;
+	margin-bottom: 10rpx;
 }
 .btn {
 	background: #2e6bff;

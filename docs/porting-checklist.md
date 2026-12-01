@@ -39,7 +39,7 @@
 | `src/utils/__tests__/bigdoc.spec.js` | 253 | `run() → 47 条` | `src/mock/weekly-report.{md,js}` |
 | `src/utils/__tests__/chart.spec.js` | 298 | `run() → 45 条` | `chart.js` + `src/mock/weekly-report.md`（夹具走 `parse()` 现算，不手填 agg） |
 | `scripts/mutate-chart.mjs` | 107 | `npm run mutate:chart`，6 个变异逐个验守卫 | 与 `chart.spec.js` 同批。**它改的是源文件**（ESM 导出绑定只读，运行时改属性会抛 TypeError），脚本**自己**在末尾逐字节比对原内容并在不一致时退 1 —— 别拿 `git diff` 当复原证据（未跟踪的新文件对它恒为空） |
-| `src/components/bar-chart/bar-chart.vue` | 163 | 组件 `<bar-chart :option @pick @env>` | **本清单里唯一有 npm 依赖的一件**：要 `npm i echarts`（按需引入 `echarts/core` + `BarChart` + `Grid/Tooltip` + `CanvasRenderer`）。另：它不受第 0 节第 1 条约束，且 **App 端 renderjs 未真机验证**（见第 2 节） |
+| `src/components/bar-chart/bar-chart.vue` | 191 | 组件 `<bar-chart :option @pick @env>` | **本清单里唯一有 npm 依赖的一件**：要 `npm i echarts`（按需引入 `echarts/core` + `BarChart` + `Grid/Tooltip` + `CanvasRenderer`）。另：它不受第 0 节第 1 条约束，且 **v17 真机已拿到负证据（视图层探针未回传）**，见第 2 节 |
 | `scripts/check.mjs` | 96 | CLI 跑批，失败退码 1 | `package.json` 里的 `check*` 脚本 |
 | `scripts/check-port.mjs` | 255 | **本清单的可执行部分（37 条）**，见第 5 节 | 无（夹具内联，故意不依赖任何 demo 文件） |
 
@@ -58,7 +58,13 @@
   搬过去后第一件事是跑一遍真机，然后把结论回填成每个 provider 对象里的注释。
 - **`transform.spec.js` 的 1 条待补**：`与厂商公开值对照` 需要外部真值（用高德 Web 服务检索同一 POI 拿它的坐标做基准），本仓库没有。别把它改成 `pass: true` 来让总数好看。
 - **阶段 6（真机渲染）整个未做**。所有性能与交互结论来自 H5 dev 与 Node 断言，App webview 与小程序端的实际表现**没有一行证据**。
-- **`bar-chart.vue` 在 App 端到底能不能跑，零证据**（v16）。有的只是编译期证据：`app-service.js` 里 `zrender` 出现 0 次、`app-renderjs.js` 里 25 次 —— 说明 echarts 确实被分包到了视图层，逻辑层保持纯净。但三件事仍未验：① renderjs 块在真机上是否真的执行（⑤ 段探针显示「未回传」就是不执行）；② `echarts.init` 在那个 DOM 节点上能否成功；③ 点击回调里 `dataIndex` 是否稳定。**这三条是选型的命门，属 T2.3，别让它们躲在构建成功后面。**
+- **`bar-chart.vue` 在 App 端目前只有负证据**（v17 真机截图，v18 更新）。已验到的：
+  ① **分层主张成立** —— 逻辑层探针实测 `document` / `window` / `requestAnimationFrame` **全为 `undefined`**，而 `chart.js` 在真机逻辑层跑通了（页面显示出 `104 行 → 8 柱` 与那条周期维度警告，这两个值只能由它算出）；
+  ② **视图层探针全部「未回传」**，图上空白 —— 所以“用了 renderjs”到“图能画出来”之间那一环断了。
+  仍未定的三件事：a) renderjs 块到底没执行，还是执行了但 `callMethod` 送不到（vue3 页面是 `script setup`，没有选项式 methods 可调）；
+  b) `echarts.init` 在那个节点上能否成功；c) 点击回调里 `dataIndex` 是否稳定。**这三条是选型的命门，属 T2.3。**
+  编译期证据（别拿它当运行时证据）：`app-service.js` 里 `zrender` **0 次**，`app-renderjs.js`（513,923 字节）里 **6 次**（忽略大小写）。
+  ⚠ **更正一处旧数字**：v16 曾记为“25 次”，本轮用同一路径重测无法复现，现以可复现命令为准：`([regex]::Matches((Get-Content dist\build\app\app-renderjs.js -Raw), '(?i)zrender')).Count`。数字变小不代表 echarts 没打进去（体积与 `echarts.init` 命中均在）；**但它是“凭记忆写数字”的代价，跟 v14 那条“先量后钉”是同一个教训。**
 
 ---
 
@@ -194,10 +200,16 @@
   **当初否决了 vite 的 `?raw` 导入方案**：App 端未验证、Node 跑断言时也不认。
 - **Windows 下动态 `import()` 必须传 `file://` URL**，传 `d:\...` 绝对路径会报 `Only URLs with a scheme in: file, data, and node`。本仓库的 `check-port.mjs` 自己就踩过（`pathToFileURL` 修）。
 - **PowerShell 控制台看 UTF-8 输出会乱码**（`Get-Content` 默认 ANSI）。要读中文产物先 `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8`，或直接用文件读取工具。
-- **renderjs 的三条硬约束（v16，来自官方文档，不是推断）**：
+- **grep 产物时，中文字面量可能被转成 `\uXXXX` 而得假阴性**（v18 实测）。同一个 `uni build -p app` 产物里：
+  `app-service.js`（模板编译结果）保留中文原文，而 `app-renderjs.js` 经 terser 输出为 **大写**转义（`已执行` 变成 `\u5DF2\u6267\u884C`）。
+  直接数中文会得到 0 次，看起来像“代码没打进去”。稳妥做法：**验证分层时用 ASCII 标识符（`bc-probe` / `writeFallback` / `zrender`）**，
+  非要数中文就用 `(?i)\\uXXXX` 转义形式。本仓库靠这条才确认两个 renderjs 块真的进了视图层。
+- **renderjs 的四条硬约束（来自官方文档，不是推断）**：
   ① **vue3 项目不支持 `<script setup>` 写法** —— 所以 `bar-chart.vue` 内部用选项式，而引用方 `lab.vue` 仍是 `script setup`，两者共存靠构建结果判定（已验：双端 Build complete）；
   ② 官方**不建议在 renderjs 里直接 import 大型类库**，推荐动态创建 `script` 注入 —— 本仓库先走 import（vite 打进视图层 chunk），真机若报体积超标/`echarts` 未定义就改注入 `static/echarts.min.js`；
-  ③ `this.$ownerInstance.callMethod()` **只能调逻辑层 vue 选项式里的 `methods`** —— 这条是 `bar-chart.vue` 的 `pick`/`onErr`/`onEnv` 必须写在选项式而不能写进 setup 的原因。
+  ③ `this.$ownerInstance.callMethod()` **只能调逻辑层 vue 选项式里的 `methods`** —— 这条是 `bar-chart.vue` 的 `pick`/`onErr`/`onEnv` 必须写在选项式而不能写进 setup 的原因；
+  ④ **不支持 `beforeDestroy` / `destroyed` / `beforeUnmount` / `unmounted`**（v18 补，本仓库真踩过：`bar-chart.vue` 原先写了 `beforeUnmount` 做 `dispose`，已删）。
+     它的实际后果不是“少一个钩子”，而是**没人知道它会不会让整块 renderjs 初始化失败** —— 所以往视图层块里写卸载钩子，算一个待验证的风险项而不是风格问题。
   平台矩阵：App √（2.5.5+、仅 vue）/ H5 √ / 小程序 x。**小程序端要图得另走一套（canvas 组件或 uCharts），本样板的图表壳不适用于它。**
 
 ---
@@ -243,5 +255,5 @@ npm run mutate:chart      → 全部变异都被抓到，守卫不是装饰。�
   只有 `naiveSum` / `weightedRatio` 两个用来演示“率值不可加”的函数；路线 ③ 未做。
 - **图表这一层的证据只到「纯函数对 + 编译分层对」为止**（v16）。
   `chart.js` 的 45 条断言全绿只能证明 **spec 算得对**，不能证明图上画的就是这个 spec（中间隔着 renderjs 序列化 + ECharts 自己的渲染）。
-  选型本身的代价也要记账：视图层 chunk 实测 `app-renderjs.js` 约 **500KB**（含 echarts+zrender），
+  选型本身的代价也要记账：视图层 chunk 实测 `app-renderjs.js` 约 **500KB**（513,923 字节，含 echarts+zrender），
   动画节奏、默认 tooltip、主题全在库手里 —— 这些只能靠 spec 层隔离来保证可逆，不能靠断言保证正确。

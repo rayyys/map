@@ -12,6 +12,13 @@
 		   （含函数的字段会在这里被静默丢掉，chart.spec.js 有一条断言专门钉它）。
 	-->
 	<view class="bc">
+		<!--
+			 bc-probe 是**不依赖 callMethod 的硬证据**：它只会被视图层自己改写。
+			 真机截图里它显示「未执行」就是 renderjs 根本没跑；显示「已执行」而逻辑层探针仍是「未回传」，
+			 那问题在 callMethod 送不到（vue3 页面是 script setup，没有选项式 methods 可调），不在 renderjs。
+			 上一轮真机（v17）拿到的就是两行「未回传」，但分不开这两种情况，所以补了这个。
+		-->
+		<text class="bc-probe" id="bc-probe">组件级 renderjs ：未执行</text>
 		<view class="bc-dom" :prop="option" :change:prop="bc.apply"></view>
 		<text v-if="err" class="bc-err">{{ err }}</text>
 	</view>
@@ -46,6 +53,14 @@ export default {
 		return { chart: null }
 	},
 	mounted() {
+		/**
+		 * 顺序很关键：先写 DOM 证据，再走 callMethod。
+		 * callMethod 在 vue3 下能不能送到逻辑层本身就是待验项，不能让它挡在前面。
+		 */
+		try {
+			const probe = this.$el && this.$el.querySelector('#bc-probe')
+			if (probe) probe.textContent = '组件级 renderjs ：已执行'
+		} catch (e) {}
 		// 把两层的真实能力回传逻辑层 —— 这就是 ECharts 可行性判据，别靠文档推断
 		this.$ownerInstance.callMethod('onEnv', {
 			view: {
@@ -64,13 +79,18 @@ export default {
 		})
 		if (this.option) this.apply(this.option)
 	},
-	beforeUnmount() {
-		if (this.chart) this.chart.dispose()
-	},
+	/**
+	 * 注意：官方文档明确写了 renderjs **不支持 beforeDestroy/destroyed/beforeUnmount/unmounted**，
+	 * 所以这里不能写 beforeUnmount 做 dispose（上一轮写了，已删）。图表随 webview 销毁一起回收，
+	 * demo 场景下不手动 dispose；若将来发现频繁进出页面会漏内存，再改回「显式 prop 信号触发 dispose」。
+	 */
 	methods: {
 		apply(option) {
 			const el = this.$el && this.$el.querySelector('.bc-dom')
 			if (!el || !option || !option.series) return
+			// 走到这里就是「renderjs 活着 + :change:prop 通」的第二个硬证据，直接写在容器里
+			const probe = this.$el.querySelector('#bc-probe')
+			if (probe && probe.textContent.indexOf('apply✓') < 0) probe.textContent = probe.textContent + ' / apply✓'
 			if (!this.chart) {
 				try {
 					this.chart = echarts.init(el)
@@ -150,6 +170,14 @@ export default {
 <style scoped>
 .bc {
 	width: 100%;
+}
+.bc-probe {
+	display: block;
+	font-size: 20rpx;
+	color: #8a6d1a;
+	background: #fff8e1;
+	padding: 6rpx 10rpx;
+	margin-bottom: 8rpx;
 }
 .bc-dom {
 	width: 100%;
