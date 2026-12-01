@@ -98,10 +98,13 @@
 			<text class="tip">与 ④ 共用同一个 drill 实例：表格与图只是同一份 spec 的两个壳，点柱子 = 点行。数据源同样是本地 mock，零请求。</text>
 			<view class="btns">
 				<view class="btn sm" @click="runChartSpec"><text>spec 断言</text></view>
-				<view class="btn sm" @click="cycleY"><text>换 Y 列</text></view>
+				<!-- 只剩一列可画时按下去什么都不会发生（cycleY 里的守卫）。必须把“没得切”画出来，
+					 否则它会被当成投影层的 bug 去查 —— v20 的 back 按钮就是“能力有、入口无”这类坑。 -->
+				<view class="btn sm" :class="{ dim: yCandidates.length < 2 }" @click="cycleY"><text>换 Y 列</text></view>
 			</view>
 			<view class="metric">
 				<text class="metric-i">第 {{ crumbs.length }} 层</text>
+				<text class="metric-i">{{ yText }}</text>
 				<text class="metric-i">{{ foldText }}</text>
 				<text class="metric-i">{{ morphText }}</text>
 				<text class="metric-i">{{ pickText }}</text>
@@ -125,7 +128,14 @@
 				</view>
 				<view class="chart-dom" id="chart-dom" :prop="chartOption" :change:prop="rc.apply"></view>
 			</view>
-			<text v-if="chartErr" class="chart-err">{{ chartErr }}</text>
+			<!--
+				错误回显故意开两份，因为它们能分开两件不同的事：
+				【逻辑层】有字 = chartErr 被写上了 = callMethod 通路可用；
+				只有【视图层】有字 = 图那边确实报错了，但回传送不到逻辑层。
+				#chart-msg 必须是独立节点，写进 #chart-dom 会把 echarts 的 canvas 清掉。
+			-->
+			<text v-if="chartErr" class="chart-err">【逻辑层】{{ chartErr }}</text>
+			<text class="chart-msg" id="chart-msg"></text>
 			<text v-for="(w, i) in chartSpec.warnings" :key="'w' + i" class="url">⚠ {{ w }}</text>
 			<view v-for="(r, i) in chartResults" :key="'ct' + i" class="row" :class="rowClass(r)">
 				<text class="mark">{{ r.pass === null ? '·' : (r.pass ? '✓' : '✗') }}</text>
@@ -196,7 +206,7 @@ import { run as runChartSpecFn } from '@/utils/__tests__/chart.spec.js'
 import { PROVIDERS, buildSheetItems, openMapPicker } from '@/utils/providers.js'
 import { parse } from '@/utils/mdparse.js'
 import { createDrill, distinctEntities } from '@/utils/drill.js'
-import { buildBar, toEChartsOption, canMorph } from '@/utils/chart.js'
+import { buildBar, toEChartsOption, morphState, pickBand, EMPTY_SPEC } from '@/utils/chart.js'
 import { WEEKLY_REPORT_MD } from '@/mock/weekly-report.js'
 
 /** 测试 POI：BD09 坐标，正式链路由后端下发，这里手填一个杭州样本即可 */
@@ -228,6 +238,9 @@ const crumbs = ref(drill.breadcrumb())
 const curTable = ref(drill.current().table)
 const aggText = ref('')
 const drillMsg = ref('')
+// ⚠ 声明位置不能往后挪：syncDrill() 在下面就被调一次，而它要清 chartErr。
+// 把 ref 留到 ⑤ 段那里去，这一行会直接撞 TDZ（setup 顶部报 ReferenceError，整页挂）。
+const chartErr = ref('')
 
 /**
  * 分页上限。真实体量下每层 100+ 行 × 7 列 ≈ 800–1000 个节点，
@@ -258,6 +271,8 @@ function syncDrill() {
 	curTable.value = cur.table
 	aggText.value = cur.table.agg.map((a) => `${a.name}:${a.agg}`).join('  ')
 	limit.value = PAGE // 换层就重置分页，别把上一层的滚动位置带过来
+	// 换层就清旧错误：以前它一旦写上就永不清除，图都画对了红字还挂着
+	chartErr.value = ''
 }
 syncDrill()
 
@@ -429,17 +444,9 @@ function backLayer() {
 /**
  * 图与表共用上面那个 drill 实例，所以这里只需要把当前层转成 spec。
  * 注意 chartSpec 是 computed：curTable 一变就重算，图自动跟面包屑同步。
+ * 空态兜底用 chart.js 导出的 EMPTY_SPEC —— 不在这里另写一份，
+ * 因为页面里那份少了 x/axisMin，而投影层现在依赖它们（v21）。
  */
-const EMPTY_SPEC = {
-	type: 'bar',
-	bands: [],
-	baseline: 0,
-	ticks: { step: 1, top: 1 },
-	animation: { enabled: false, duration: 0, stagger: 0 },
-	y: { name: '', unit: '', scale: 1 },
-	meta: null,
-	warnings: []
-}
 const yPick = ref(0)
 const yCandidates = computed(() =>
 	curTable.value.agg.filter((a) => a.agg === 'sum' || a.agg === 'avg' || a.agg === 'ratio').map((a) => a.name)
@@ -456,18 +463,35 @@ const chartSpec = computed(() => {
 		return { ...EMPTY_SPEC, warnings: [e.message] }
 	}
 })
-const chartOption = computed(() => toEChartsOption(chartSpec.value))
+const chartOption = computed(() => {
+	// 这一层必须自己兜住。chartSpec 的 try/catch 只防了 buildBar 抛错，
+	// 而投影函数在**另一个 computed** 里裸调 —— 投影层一抛就是渲染期异常、整页白屏。
+	// （v21 自检实测到空表正好走这条路）
+	try {
+		return toEChartsOption(chartSpec.value)
+	} catch (e) {
+		// 兜底得是 apply() 认得的结构：它判的是 option.series 存在，给空对象只会换来一句「option 为空」
+		return { series: [{ type: 'bar', name: '', data: [] }], xAxis: { type: 'category', data: [] }, yAxis: { type: 'value' } }
+	}
+})
 
 /** 上一批柱子的实体身份，用来判「能不能逐柱过渡」。只在用户动作前记录 */
 const prevKeys = ref([])
 function markPrev() {
 	prevKeys.value = chartSpec.value.bands.map((b) => b.key)
 }
-const morphText = computed(() =>
-	canMorph({ type: 'bar', bands: prevKeys.value.map((k) => ({ key: k })) }, chartSpec.value)
-		? '同一批实体 → 允许逐柱过渡'
-		: '实体集变了 → 只能整层推进'
-)
+const morphText = computed(() => {
+	// 三态而不是布尔：以前「换 Y 列导致排序变了」会被归进「实体集变了」，
+	// 而实体集明明一模一样 —— 那是错的叙述。
+	// 另外文案只说「有资格」，不说「一定补间」：壳当前走 notMerge=true，
+	// 真机上到底是补间还是整层重生，仍要靠眼睛看，不能在这里替它下结论。
+	const st = morphState({ type: 'bar', bands: prevKeys.value.map((k) => ({ key: k })) }, chartSpec.value)
+	return st === 'same'
+		? '同批同序 → 有逐柱过渡资格'
+		: st === 'reorder'
+			? '同批仅换序 → 实体没变'
+			: '实体集变了 → 只能整层推进'
+})
 const foldText = computed(() => {
 	const m = chartSpec.value.meta
 	return m ? `${m.rowCount} 行 → ${m.bandCount} 柱` : '本层无数据'
@@ -481,12 +505,34 @@ function cycleY() {
 	}
 }
 
-/** 点柱子 —— 壳只交回下标，语义全在 spec 里查，与表格点行走同一条 enter 路径 */
-function onBar(i) {
-	const b = chartSpec.value.bands[i]
+/**
+ * 图到底在画哪一列，以前得把鼠标移到柱子上看 tooltip 才知道。
+ * 而「换 Y 列」在只有一列可画时是个哑按钮（下面的守卫直接 return），
+ * 不写这一行就区分不出“按了没生效”和“没得切”。
+ */
+const yText = computed(() => {
+	const cols = yCandidates.value
+	const cur = cols[Math.min(yPick.value, cols.length - 1)] || '无'
+	return cols.length > 1
+		? `Y：${cur}（${(Math.min(yPick.value, cols.length - 1) + 1)}/${cols.length}）`
+		: `Y：${cur}（本层只有 ${cols.length} 个可画数值列）`
+})
+
+/**
+ * 点柱子 —— 载荷是 `{ i, key }` 而不是裸下标。
+ * 下标单独用不得：spec 改了到视图层重绘完成之间有个窗口，期间回传的 i 是旧图的，
+ * 拿去查新 bands 就是「点杭州、进了宁波」这种不报错的数据错（chart.js 的 pickBand 说透了这条）。
+ */
+function onBar(payload) {
+	const b = pickBand(chartSpec.value.bands, payload)
+	// 先取 i 再分支：写成块内 const 而在块外引用的话，命中路径会直接撞 TDZ
+	const i = payload && typeof payload === 'object' ? payload.i : payload
 	markPrev()
-	pickText.value = `点中「${b ? b.label : '?'}」dataIndex=${i}`
-	if (!b) return
+	if (!b) {
+		pickText.value = `载荷对不上当前 ${chartSpec.value.bands.length} 根柱（i=${i}），已忽略 —— 图还在重绘`
+		return
+	}
+	pickText.value = `点中「${b.label}」dataIndex=${i}`
 	enterLayer(b.label, b.periods > 1 ? { period: `${b.periods} 个周次聚合` } : null)
 }
 
@@ -496,7 +542,6 @@ function onBar(i) {
  * 现在视图层只回 view，收到就证明 callMethod 通路可用（这本身是第三个待验项，所以显式记一行）。
  */
 const env = ref(null)
-const chartErr = ref('')
 function onEnvView(view) {
 	env.value = {
 		logic: {
@@ -589,7 +634,39 @@ export default {
 		try {
 			this.call(this.$ownerInstance, 'onChartEnv', this.envView())
 		} catch (e) {}
-		// 3）首次绘图两条路都试：页面级 renderjs 相当于 mixin 可能直接读到 chartOption；
+		// 3）尺寸变化必须重绘，否则 echarts 一直用旧尺寸画 —— 要么留白要么裁切，而且不报错。
+		//    两条路盖的不是同一种场景（v21 浏览器实测分出来的）：
+		//    · window resize 只管转屏 / 分屏 / 键盘这种**视口**变化；
+		//    · 只改外层布局（父级 max-width、字体缩放、兄弟节点增减）时视口没变，
+		//      window resize 不触发 —— 实测那时 canvas 保持旧尺寸，图区直接发黑。
+		//    所以优先用 ResizeObserver 盯容器本身，window resize 当兜底（旧 webview 可能没这个类）。
+		//    监听摘不掉（官方不支持卸载钩子），跟 webview 一起回收；若将来页面改成不销毁的复用容器，这里会变成泄漏点。
+		try {
+			const el = document.getElementById('chart-dom')
+			if (el && typeof ResizeObserver !== 'undefined' && !this.ro) {
+				// rAF 合帧：resize 会重排内部节点，不合并的话容易碰出
+				// “ResizeObserver loop completed with undelivered notifications” 这条控制台噪声
+				this.ro = new ResizeObserver(() => {
+					if (this.roRaf) return
+					this.roRaf = requestAnimationFrame(() => {
+						this.roRaf = 0
+						try {
+							if (this.chart) this.chart.resize()
+						} catch (e) {}
+					})
+				})
+				this.ro.observe(el)
+			}
+			if (typeof window !== 'undefined' && window.addEventListener && !this.onResize) {
+				this.onResize = () => {
+					try {
+						if (this.chart) this.chart.resize()
+					} catch (e) {}
+				}
+				window.addEventListener('resize', this.onResize)
+			}
+		} catch (e) {}
+		// 4）首次绘图两条路都试：页面级 renderjs 相当于 mixin 可能直接读到 chartOption；
 		//    读不到就等 :change:prop。两条路失败表现一样（图空白），所以多一条不花钱的保险
 		try {
 			if (this.chartOption) this.apply(this.chartOption, null, this.$ownerInstance)
@@ -629,10 +706,16 @@ export default {
 			const oi = ownerInstance || this.$ownerInstance
 			if (oi && typeof oi.callMethod === 'function') oi.callMethod(name, arg)
 		},
+		/**
+		 * 错误文本**绝不能写进 #chart-dom** —— 那是 echarts 的挂载容器。
+		 * 一次 textContent 赋值会把它内部的 canvas 节点整体清掉，而 this.chart 仍指向
+		 * 那个已被移出文档的实例，之后每次 setOption 都是画在空气里 —— 图再也回不来。
+		 * v21 自检前它一直这么写着，而且只在出错时触发，所以平时看不出来。
+		 */
 		err(msg) {
 			try {
-				const el = document.getElementById('chart-dom')
-				if (el) el.textContent = msg
+				const el = document.getElementById('chart-msg')
+				if (el) el.textContent = '【视图层】' + msg
 			} catch (e) {}
 			this.call(null, 'onChartErr', msg)
 		},
@@ -644,14 +727,21 @@ export default {
 			}
 			if (!this.chart) {
 				try {
-					this.chart = echarts.init(el)
+					// 同一个 DOM 上已有实例就复用：重复 init 会 warn 并泄漏一个看不见的实例
+					this.chart = echarts.getInstanceByDom(el) || echarts.init(el)
 				} catch (e) {
 					this.err('echarts.init 失败：' + e.message)
 					return
 				}
 				this.chart.on('click', (p) => {
-					// dataIndex 就是选 ECharts 买到的东西：不用自己写命中测试
-					if (p && typeof p.dataIndex === 'number') this.call(ownerInstance, 'onChartPick', p.dataIndex)
+					if (!p) return
+					const d = p.data && typeof p.data === 'object' ? p.data : {}
+					// 回传 itemId 为主、下标为辅：图没来得及重绘时，单靠下标会跳到另一条数据上
+					// （接收端是 chart.js 的 pickBand，它优先认 key）
+					this.call(ownerInstance, 'onChartPick', {
+						i: typeof p.dataIndex === 'number' ? p.dataIndex : -1,
+						key: d.itemId != null ? d.itemId : p.name || ''
+					})
 				})
 			}
 			// formatter 必须挂在这一层：它在逻辑层会被序列化丢掉。
@@ -659,20 +749,27 @@ export default {
 			const fns = findFns(option)
 			if (fns.length) this.err('option 含函数会被丢弃：' + fns.join(', '))
 			const opt = JSON.parse(JSON.stringify(option))
-			opt.tooltip = {
-				trigger: 'axis',
-				axisPointer: { type: 'shadow' },
+			// 合并而不是整块覆盖：tooltip 的结构（trigger/axisPointer/confine）属于协议层，
+			// 壳只负责把函数挂上去。以前这里硬写一整块，逻辑层的 tooltip 配置会被静默吃掉。
+			opt.tooltip = Object.assign({}, option.tooltip || {}, {
 				formatter: (ps) => {
 					const p = Array.isArray(ps) ? ps[0] : ps
 					if (!p) return ''
-					const d = (opt.series[0].data && opt.series[0].data[p.dataIndex]) || {}
+					// 带 text/unit 的那块数据优先从 params.data 拿 —— 它是 echarts 承诺原样回传的 data item；
+					// 拿不到再退回按下标查闭包里的 opt（v21 浏览器实测发现只按下标查时，完成率那列的 tooltip 丢了 %）
+					// 取 text 而不是 value+unit 拼：小数位数、千分位、null 写不写 — 都是聚合层的语义（见 chart.js fmtValue）
+					const d = p.data && typeof p.data === 'object'
+						? p.data
+						: ((opt.series[0].data || [])[p.dataIndex] || {})
 					return (
-						'<b>' + p.name + '</b><br/>' + p.seriesName + ': ' + p.value +
+						'<b>' + p.name + '</b><br/>' + (p.seriesName || '') + ': ' + (d.text != null ? d.text : p.value) +
 						(d.drillable ? '<br/><span style="color:#2e6bff">点击进入下一层</span>' : '')
 					)
 				}
-			}
+			})
 			// notMerge=true：下钻换了实体集合必须整图替换。留着 merge 会让上一层类目残在轴上 —— 那是数据错
+			// ⚠ 代价未评清：同一批实体换 Y 列时，notMerge 会让柱子重生而不是补间，
+			//    所以 morphText 只说「有过渡资格」，不说「一定补间」。
 			try {
 				this.chart.setOption(opt, true)
 			} catch (e) {
@@ -757,6 +854,16 @@ export default {
 	padding: 6rpx 10rpx;
 	margin-bottom: 10rpx;
 }
+/* 视图层自己写的错误行，平时空着。它与 .chart-err 分色，就是为了在截图里一眼看出
+   是「报错了但回传不通」还是「报错且通路好」 */
+.chart-msg {
+	display: block;
+	font-size: 20rpx;
+	color: #b91c1c;
+	background: #fff1f2;
+	padding: 6rpx 10rpx;
+	margin-bottom: 10rpx;
+}
 .btn {
 	background: #2e6bff;
 	border-radius: 10rpx;
@@ -773,6 +880,10 @@ export default {
 	margin-bottom: 0;
 	margin-right: 12rpx;
 	padding: 10rpx 0;
+}
+/* 当前层没得切时的灰态：仍能点（点了什么都不会发生），但外观先说清 */
+.btn.dim {
+	opacity: 0.45;
 }
 .btns {
 	display: flex;

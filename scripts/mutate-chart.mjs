@@ -28,8 +28,9 @@ const MUTATIONS = {
 		[/return String\(label == null \? '' : label\)\.trim\(\)/, 'return String(String(label == null ? \'\' : label).length)']
 	],
 	// 守卫：★★ 柱数相同但实体不同必须判 false（只比长度就会被骗，这是动画说谎的正身）
+	// v21 改了锚点：canMorph 已拆成 morphState 三态，原来的 `prev.bands.every(...)` 不在那里了
 	morph_by_length: [
-		[/return prev\.bands\.every\(\(b, i\) => b\.key === next\.bands\[i\]\.key\)/, 'return true']
+		[/return b\.every\(\(x\) => set\.has\(x\.key\)\) \? 'reorder' : 'different'/, "return 'same'"]
 	],
 	// 守卫：率值列的聚合方式必须是 avg
 	ratio_summed: [
@@ -37,10 +38,55 @@ const MUTATIONS = {
 	],
 	// 守卫：量纲自洽（'90%' 是 0.9，不放大就静默错 100 倍）
 	ratio_not_scaled: [[/const scale = yAgg\.agg === 'ratio' \? 100 : 1/, 'const scale = 1']],
-	// 守卫：yAxis.min 也是 0（截断轴会把 5% 的差画成两倍高）
-	baseline_truncated: [[/min: spec\.baseline,/, 'min: null,']],
+	// 守卫：轴下限必须含 0（截断轴会把 5% 的差画成两倍高）。v21 改了锚点：min 不再读 baseline
+	baseline_truncated: [[/min: spec && spec\.axisMin != null \? spec\.axisMin : 0,/, 'min: null,']],
 	// 守卫：option 可 JSON 往返（App 端经 renderjs 序列化会把函数静默丢掉）
-	option_carries_function: [[/animationDelay: null,/, 'animationDelay: (i) => i * 15,']]
+	option_carries_function: [[/animationDelay: null,/, 'animationDelay: (i) => i * 15,']],
+
+	// ---- 以下为 v21 自检新增守卫对应的变异 ----
+	// 守卫：早退 spec 必须结构完整（v21 的真白屏 bug）
+	empty_spec_incomplete: [
+		[/\.\.\.EMPTY_SPEC,/, "type: 'bar',\n\t\t\tbands: [],\n\t\t\twarnings: ['本层没有可解析的数值行，已退回表格'],"]
+	],
+	// 守卫：含负值时轴下限要向下包住（恒 0 会把负柱整条裁掉）
+	axis_min_always_zero: [
+		[/const axisMin = min < 0 \? -Math\.ceil\(-min \/ ticks\.step\) \* ticks\.step : 0/, 'const axisMin = 0']
+	],
+	// 守卫：★ 旧层残留时 pickBand 要拒接，不能退回去按下标猜
+	pick_falls_back_to_index: [
+		[/return bands\.find\(\(b\) => b && b\.key === p\.key\) \|\| null/, 'return bands.find((b) => b && b.key === p.key) || bands[p.i] || null']
+	],
+	// 守卫：同批仅换序要能说出 reorder，不能一律报成「实体集变了」
+	morph_no_reorder_state: [
+		[/return b\.every\(\(x\) => set\.has\(x\.key\)\) \? 'reorder' : 'different'/, "return 'different'"]
+	],
+	// 守卫：grid 不得写 echarts 6 已废弃的 containLabel（v21 就是靠浏览器控制台的警告发现的）
+	grid_reintroduce_contain_label: [
+		[/grid: \{ left: 12, right: 14, top: 30, bottom: 12 \},/, 'grid: { left: 12, right: 14, top: 30, bottom: 12, containLabel: true },']
+	],
+	// 守卫：series.name 丢了就是 tooltip 里印出 undefined
+	series_no_name: [[/name: y\.name \|\| '',/, "name: '',"]],
+	// 守卫：一列都取不到数不能是一张安静的空图
+	// （v21 第一轮这个变异漏网过：断言写的 /取不到数值/ 两个分支都命中，于是短路全空分支也能绿）
+	null_all_no_warning: [[/if \(nullish === bands\.length\) \{/, 'if (false) {']],
+	// 守卫：部分空也要说得出几个排到了末尾
+	null_partial_no_warning: [[/else if \(nullish\) \{/, 'else if (false) {']],
+	// 守卫：率值列的轴要带 %（量纲只修一半等于没修）
+	unit_missing_on_axis: [
+		[/unit \? \{ formatter: '\{value\}' \+ unit \} : \{\}/, '{}']
+	],
+
+	// ---- 以下为 v21 浏览器实测发现的「显示口径」守卫 ----
+	// 守卫：显示文本只能留 2 位（实测到过的 96.1667% 就是这条没实现时输的）
+	text_no_round: [[/String\(Number\(a\.toFixed\(2\)\)\)/, 'String(a)']],
+	// 守卫：千级整数要加千分位（只钩这个片段是因为整条正则写进字面量里转义容易错）
+	text_no_thousand_sep: [[/\/g, ','\)/, "/g, '')"]],
+	// 守卫：取不到数得写成 —，不能是空串
+	text_null_empty: [[/if \(v == null \|\| !isFinite\(v\)\) return '—'/, "if (v == null || !isFinite(v)) return ''"]],
+	// 守卫：负号不能被 Math.abs 吃掉
+	text_lost_sign: [[/\(v < 0 \? '-' : ''\) \+ s/, "'' + s"]],
+	// 守卫：单位得在显示文本里（否则 tooltip 又回到 96.17 这种无量纲数字）
+	text_no_unit: [[/\+ s \+ \(unit \|\| ''\)/, '+ s']]
 }
 
 const restore = () => writeFileSync(TARGET, ORIGIN, 'utf8')

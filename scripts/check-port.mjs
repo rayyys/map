@@ -180,11 +180,63 @@ try {
 	push('静默位', '行为断言可执行', false, `抛出异常：${e.message}`)
 }
 
+/* ================= 三·b、图表件的搬运不变量（v21 自检补） =================
+ * 每一条都对应一个「搬漏不会报错、搬错也不会报错」的静默位：
+ * 1. 少导出 EMPTY_SPEC（或早退分支字段不全）→ 投影读 spec.animation.enabled 抛 TypeError
+ *    → 因为是渲染期异常，App 端表现是**整页白屏**。v21 实测踩到的就是这条。
+ * 2. 少 pickBand → 视图层点击只能回传下标；spec 已换而图未重绘完时会用旧下标查新 bands，
+ *    用户看到的现象是「点杭州，进了宁波」。
+ * 3. renderjs 壳若用了官方禁止的卸载钩子，或把错误文本写进图表挂载容器，
+ *    前者静默不执行、后者一次赋值清掉 canvas —— 两种都不会有任何报错。
+ */
+try {
+	const cm = await importMod('src/utils/chart.js')
+	push('静默位', 'chart.js 导出空态与点击解析（EMPTY_SPEC / pickBand / morphState）',
+		!!(cm.EMPTY_SPEC && cm.pickBand && cm.morphState),
+		`实际导出：${Object.keys(cm).sort().join(', ')}`)
+	push('静默位', '空表投影不抛错（v21 白屏回归位）', (() => {
+		try {
+			const empty = {
+				columns: ['城市', '单量'],
+				rows: [],
+				agg: [{ name: '城市', agg: 'label' }, { name: '单量', agg: 'sum' }]
+			}
+			return Array.isArray(cm.toEChartsOption(cm.buildBar(empty)).series)
+		} catch {
+			return false
+		}
+	})(), 'toEChartsOption(buildBar(空表)) 必须返回可序列化 option，抛错等于整页白屏')
+	push('静默位', 'pickBand 认 key 优先、空载荷不抛、对不上时不按下标猜',
+		cm.pickBand([{ key: 'a' }, { key: 'b' }], { key: 'b' }).key === 'b' &&
+		cm.pickBand([{ key: 'a' }], null) === null &&
+		cm.pickBand([{ key: 'a' }], { key: 'zzz', i: 0 }) === null,
+		'退回按下标兜底 = 旧层残留时乱指实体；`typeof null === "object"` 也会在空载荷上抛')
+} catch (e) {
+	push('静默位', 'chart.js 可加载', false, e.message)
+}
+
+const LAB = rel('src', 'pages', 'lab', 'lab.vue')
+if (existsSync(LAB)) {
+	const lab = stripComments(readFileSync(LAB, 'utf8'))
+	// 官方明文：vue3 的 renderjs 不支持这四个卸载钩子，写了就是静默失效
+	const hooks = ['beforeDestroy', 'destroyed', 'beforeUnmount', 'unmounted'].filter((h) => new RegExp('\\b' + h + '\\b').test(lab))
+	push('静默位', 'renderjs 壳不使用官方禁止的卸载钩子', hooks.length === 0,
+		hooks.length ? `命中 ${hooks.join('、')}（vue3 renderjs 里不会执行，清理逻辑等于没写）` : '')
+	// 错误文本不能写进图表挂载容器：给 echarts 挂载的节点赋 textContent 会连带清掉它的 canvas 子树。
+	// 只查“同一行里拿了 #chart-dom 又写 textContent”这种直写形态（v21 修前就是这形），
+	// 先赋值给变量再写的形查不到 —— 这条只做低位拦截，主拦截靠上面两条行为断言。
+	push('静默位', '图表错误提示不写进 echarts 挂载容器',
+		!/getElementById\(\s*['"]chart-dom['"]\s*\)\s*\.\s*textContent\s*=[^=]/.test(lab),
+		'往 #chart-dom 赋 textContent 会把内部 canvas 摘掉，此后每次 setOption 都画在脱离文档的节点上')
+}
+
 /* ================= 四、断言网本身在不在 =================
  * 只验「数量够不够」，不重跑具体期望值（那是 npm run check 的活）。
- * 阈值取本仓库现值：transform 15 行（14 通过 + 1 待补）、drill 33、bigdoc 47、chart 45。
+ * 阈值取本仓库现值：transform 15 行（14 通过 + 1 待补）、drill 33、bigdoc 47、chart 88。
+ * chart 从 45 抬到 88 是 v21 自检补的：空态、轴下限、投影归位、点击载荷、morph 三态、显示口径。
+ * （这些数全部跑过 `npm run check:chart` 量出来，不是凭记忆写的）
  */
-const SPEC_MIN = { transform: 15, drill: 33, bigdoc: 47, chart: 45 }
+const SPEC_MIN = { transform: 15, drill: 33, bigdoc: 47, chart: 88 }
 for (const [key, min] of Object.entries(SPEC_MIN)) {
 	const p = rel('src/utils/__tests__/' + key + '.spec.js')
 	if (!existsSync(p)) { push('断言网', `${key}.spec.js 可加载`, false, '文件不存在'); continue }

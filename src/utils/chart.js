@@ -13,7 +13,9 @@
  *      formatter 一律留在壳里挂。断言 `option 可 JSON 往返` 专门钉这条。
  *   2. **bands[].key 必须是数据身份，不能是下标**。下钻后第 3 根柱子如果不是同一个实体，
  *      逐柱过渡会把「华东」长成「宁波」——动画在说谎且不报错。
- *   3. **yAxis.min 恒为 0**。截断轴会把 5% 的差画成两倍高。
+ *   3. **轴必须包含 0**。截断轴会把 5% 的差画成两倍高。
+ *      非负数据时下限就是 0；含负值时下限要向下包住它（恒给 0 会把负柱整条裁掉，
+ *      看上去就像「没有数据」），这两件事不矛盾 —— v21 才把它区分开。
  *
  * 零 DOM / 零 uni.*，只依赖同目录的纯函数模块，可被 Node 直接 import（断言依赖这点）。
  */
@@ -23,6 +25,25 @@ import { normLabel } from './drill.js'
 
 /** 超过这个柱数就关掉逐柱 stagger 动画：瓶颈从来是节点数与帧内工作量，不是数据量 */
 export const MAX_ANIM_BANDS = 40
+
+/**
+ * 空态 spec —— 结构完整的单一真相源。
+ * 它住在协议层而不是页面里，因为「这层无数据时该长什么样」是 spec 的定义，
+ * 不是某个壳的局部决定；而断言要能直接钉住它（写在 lab.vue 里就测不到）。
+ * ⚠ 它必须能被 toEChartsOption 直接投影 —— 这条就是 v21 那个白屏 bug 的正面形式。
+ */
+export const EMPTY_SPEC = {
+	type: 'bar',
+	bands: [],
+	x: { name: '', kind: 'entity' },
+	y: { name: '', agg: 'unknown', mode: 'sum', scale: 1, unit: '' },
+	baseline: 0,
+	axisMin: 0,
+	ticks: { step: 1, top: 1 },
+	animation: { enabled: false, duration: 0, stagger: 0 },
+	meta: null,
+	warnings: []
+}
 
 /** 数值列的聚合方式：table.agg 里的 'sum'/'avg'/'ratio' 映射到画图上取什么值 */
 const VALUE_AGG = { sum: 'sum', avg: 'avg', ratio: 'avg' }
@@ -84,6 +105,14 @@ export function buildBar(table, opts = {}) {
 	const yAgg = table.agg[yi]
 	const pci = periodColIndex(table, opts.periodCol)
 	const warnings = []
+	/**
+	 * mode / scale / unit 先算出来。它们早退分支也要用 ——
+	 * v21 之前的写法是把它们放在分组循环之后，于是早退的 spec 缺字段，
+	 * 投影交给 toEChartsOption 读 spec.animation.enabled 直接 TypeError。
+	 */
+	const mode = yAgg.agg === 'ratio' ? 'avg' : VALUE_AGG[yAgg.agg] || 'sum'
+	const scale = yAgg.agg === 'ratio' ? 100 : 1
+	const unit = yAgg.agg === 'ratio' ? '%' : ''
 
 	// 1. 按实体分组。真实体量下每张表是 实体 × 13 周（143 行 = 11 个城市），
 	//    直接画会得到 143 根柱子并让人以为有 143 个分支 —— 必须先折叠。
@@ -101,17 +130,25 @@ export function buildBar(table, opts = {}) {
 		if (pci >= 0 && row[pci] != null) g.periods.push(String(row[pci]))
 	}
 	if (groups.size === 0) {
-		return { type: 'bar', bands: [], warnings: ['本层没有可解析的数值行，已退回表格'], meta: null }
+		// 必须从 EMPTY_SPEC 出发而不是另写一份：两处各写一遍迟早分叉。
+		// v21 之前这里只带了 5 个字段，而 lab 页的 try/catch 只包了 buildBar、
+		// 投影是在另一个 computed 里裸调的，于是一张空表能让整页白屏。
+		return {
+			...EMPTY_SPEC,
+			x: { name: table.columns[xi] || '', kind: classifyAxis(table.columns[xi]) },
+			y: { name: yAgg.name, agg: yAgg.agg, mode, scale, unit },
+			meta: { rowCount: table.rows.length, bandCount: 0, collapsed: false },
+			warnings: ['本层没有可解析的数值行，已退回表格']
+		}
 	}
 
 	// 2. 聚合取值。这里必须说破两件事：率值不能求和、周期维度会丢失。
-	const mode = yAgg.agg === 'ratio' ? 'avg' : VALUE_AGG[yAgg.agg] || 'sum'
+	//    （mode / scale / unit 已在上面算好）
 	/**
 	 * ★ 量纲修正：`toNumber('90%')` 给的是 **0.9** 而不是 90（mdparse 把 ratio 存成 0~1 小数），
 	 * 而轴与文案要按百分数说话。不在这里放大，就会画出高度 0.85 的柱子配「0.85%」的标签 ——
 	 * 静默错 100 倍，且 H5 与 App 上都长得很正常。原值仍留在 bands[].rawValue。
 	 */
-	const scale = yAgg.agg === 'ratio' ? 100 : 1
 	if (yAgg.agg === 'ratio') {
 		warnings.push(
 			`「${yAgg.name}」是率值列，已按**未加权简单均值**汇总 —— 它不等于加权真值` +
@@ -143,6 +180,15 @@ export function buildBar(table, opts = {}) {
 	// 拿不到数的实体排到最后而不是丢掉 —— 丢掉会让「柱子少了」成为静默错
 	bands.sort((a, b) => (b.value == null ? -1 : b.value) - (a.value == null ? -1 : a.value))
 
+	// 全空与部分空要分开说：不说的话，用户看到的是一张正常的空图，
+	// 而真实原因是「这一列一个数也没解析出来」
+	const nullish = bands.reduce((n, b) => n + (b.value === null ? 1 : 0), 0)
+	if (nullish === bands.length) {
+		warnings.push(`本层 ${bands.length} 个实体在「${yAgg.name}」列都取不到数值，图会是空的`)
+	} else if (nullish) {
+		warnings.push(`${nullish} 个实体取不到数值，已排到末尾而不是丢掉`)
+	}
+
 	if (typeof opts.childOf === 'function') {
 		for (const b of bands) {
 			const hit = opts.childOf(b.label)
@@ -161,14 +207,26 @@ export function buildBar(table, opts = {}) {
 	}
 
 	const max = Math.max(0, ...bands.map((b) => (b.value == null ? 0 : b.value)))
+	const min = Math.min(0, ...bands.map((b) => (b.value == null ? 0 : b.value)))
 	const ticks = niceTicks(max)
+	/**
+	 * ★ 轴下限。文件头那条「yAxis.min 恒为 0」是为了防截断轴把 5% 的差画成两倍高，
+	 * 但它真正的意思是「轴必须包含 0」而不是「下限必须是 0」。
+	 * 一律给 0 会把负值柱子整条裁掉（亏损、环比差值这种列看上去就是「没有数据」），
+	 * 所以这里向下取到步长的整数位。非负数据下仍为 0，原断言不变绿。
+	 */
+	const axisMin = min < 0 ? -Math.ceil(-min / ticks.step) * ticks.step : 0
+	if (min < 0) {
+		warnings.push('本列含负值，轴下限已按步长向下包住它（基线仍从 0 读，不做截断轴）')
+	}
 
 	return {
 		type: 'bar',
 		bands,
 		x: { name: table.columns[xi], kind: classifyAxis(table.columns[xi]) },
-		y: { name: yAgg.name, agg: yAgg.agg, mode, scale, unit: yAgg.agg === 'ratio' ? '%' : '' },
+		y: { name: yAgg.name, agg: yAgg.agg, mode, scale, unit },
 		baseline: 0,
+		axisMin,
 		ticks,
 		animation: {
 			enabled: true,
@@ -178,6 +236,23 @@ export function buildBar(table, opts = {}) {
 		meta: { rowCount: table.rows.length, bandCount: total, collapsed: total !== table.rows.length },
 		warnings
 	}
+}
+
+/**
+ * 数值的显示文本 —— 为什么放在协议层而不是壳里：壳只能套通用规则，
+ * 而“这一列该留几位”是数据语义（率值留两位、千级整数加千分位、null 得写成 —）。
+ * v21 浏览器实测到的是 `完成率: 96.1667%`（bands 里存的是 toFixed(4)），
+ * 而轴上是 0%/25%/50% 的整数格 —— 同一列两套口径，看着就像 bug。
+ * 注意它只用于显示，`value` 本身不动（柱高要精度，断言也钉的是 value）。
+ */
+export function fmtValue(v, unit) {
+	if (v == null || !isFinite(v)) return '—'
+	const a = Math.abs(v)
+	// ≥ 1000 当整数级：取整加千分位；否则最多留 2 位小数（尾随 0 去掉）
+	const s = a >= 1000
+		? String(Math.round(a)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+		: String(Number(a.toFixed(2)))
+	return (v < 0 ? '-' : '') + s + (unit || '')
 }
 
 /** 轴语义分类，只用于 warnings 与后续换壳时的形态判断 */
@@ -193,40 +268,74 @@ function classifyAxis(name) {
  * tooltip.formatter 请由壳自己挂，别写在这里。
  */
 export function toEChartsOption(spec) {
-	const labels = spec.bands.map((b) => b.label)
+	// 投影层自己也要能挡住残缺 spec。不能只指望上游给全 ——
+	// 这个函数在 Vue 的 computed 里跑，抛异常等于整页白屏。
+	const bands = (spec && spec.bands) || []
+	const labels = bands.map((b) => b.label)
+	const anim = (spec && spec.animation) || { enabled: false, duration: 0 }
+	const ticks = (spec && spec.ticks) || { step: 1, top: 1 }
+	const y = (spec && spec.y) || {}
+	const unit = y.unit || ''
 	return {
-		animation: spec.animation.enabled,
-		animationDuration: spec.animation.duration,
+		animation: anim.enabled,
+		animationDuration: anim.duration,
 		animationDelay: null, // 逐柱延迟由壳用函数补，此处占位以保持 JSON-safe
-		animationDurationUpdate: spec.animation.duration,
+		animationDurationUpdate: anim.duration,
 		universalTransition: { enabled: false }, // ★ 下钻是「一个实体裂成一堆」，默认 morph 会说谎
-		grid: { left: 46, right: 14, top: 30, bottom: 46 },
+		// 刻意**不写** containLabel：它是 echarts 6 的 legacy 开关。
+		// v21 浏览器实测（dist 里跑 echarts 6.1.0）控制台报：
+		//   [ECharts] Specified grid.containLabel but no use(LegacyGridContainLabel); use grid.outerBounds instead.
+		// 查 node_modules/echarts/lib/coord/cartesian/Grid.js#resize：写了 containLabel 会走
+		// layOutGridByOuterBounds(..., 'axisLabel', ...) 这条降级支（只算轴标签、不算轴名）；
+		// 不写时走默认 outerBoundsMode:'auto' + outerBoundsContain:'all'，本来就会把整张图的轴标签和轴名
+		// 收进容器。所以这里的 left/right/top/bottom 只是初始边距，大数值轴标签仍不会被裁 ——
+		// 而 v21 之前写 containLabel:true 是在**主动降级**外加一条警告。
+		// ⚠ 降到 echarts 5.x 的目标仓库要改回 containLabel:true（v5 没有 outerBounds）。
+		grid: { left: 12, right: 14, top: 30, bottom: 12 },
 		xAxis: {
 			type: 'category',
 			data: labels,
 			axisLabel: {
-				interval: labels.length > 8 ? 1 : 0,
+				// 跳不跳交给 echarts 自己算 + hideOverlap 兜底。以前写死的「>8 就隔一个」
+				// 在 11 个城市时照样重叠，而且窄屏/宽屏该跳几个本来就不一样
+				interval: 'auto',
+				hideOverlap: true,
 				rotate: labels.length > 6 ? 30 : 0,
 				fontSize: 10
 			}
 		},
 		yAxis: {
 			type: 'value',
-			min: spec.baseline, // 恒 0，断言钉住
-			max: spec.ticks.top,
-			interval: spec.ticks.step,
-			axisLabel: { fontSize: 10 }
+			min: spec && spec.axisMin != null ? spec.axisMin : 0,
+			max: ticks.top,
+			interval: ticks.step,
+			// 字符串模板是 JSON-safe 的：v16 修了柱高放大 100 倍，但轴上仍显示「85.5」，
+			// 与表格里的「85.5%」对不上 —— 量纲只修了一半等于没修。
+			// 注意这里用条件展开而不是 `formatter: unit ? ... : undefined`：
+			// undefined 会在序列化时整个键消失，而「往返不丢字段」是这条链上的强不变量，
+			// 不能为了绕过断言把它放松（断言就是把这件事报出来的）。
+			axisLabel: Object.assign({ fontSize: 10 }, unit ? { formatter: '{value}' + unit } : {})
 		},
+		// tooltip 的**结构**属于协议层（这里给 JSON-safe 那部分），壳只补 formatter。
+		// 以前整块在视图层硬写，换个壳就得改页面代码。
+		// confine：移动端 tooltip 超出容器会被裁，这条是必需的。
+		tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, confine: true },
 		series: [
 			{
 				type: 'bar',
+				// 没有 name 时 tooltip 里的 seriesName 是 undefined，会直接印出「undefined: 300」
+				name: y.name || '',
 				barMaxWidth: 28,
-				data: spec.bands.map((b) => ({
+				data: bands.map((b) => ({
 					value: b.value,
-					// itemId 是 ECharts 做元素身份匹配的字段：喂我们的数据 key，
-					// 而不是让它用下标 —— 这是「动画会不会说谎」在库侧的落点
+					// itemId 是数据身份，也是壳层回传点击时的主键（见 pickBand）
 					itemId: b.key,
 					drillable: b.drillable,
+					// 跟着 data item 而不是开自定义 option 字段：
+					// data 上的未知字段会被 echarts 原样放进 params.data，这是官方支持的带法
+					unit,
+					// 显示文本也在数据里：tooltip 在壳里拼，拿不到聚合口径（见 fmtValue）
+					text: fmtValue(b.value, unit),
 					hl: b.drillable ? { opacity: 1 } : { opacity: 0.55 }
 				})),
 				emphasis: { focus: 'none' }
@@ -236,14 +345,49 @@ export function toEChartsOption(spec) {
 }
 
 /**
- * 允许逐柱过渡吗 —— 只有**同一批实体**才允许（换 Y 列、切筛选、同一层刷新）。
- * 下钻一定会变实体集合，所以这里必然返回 false，壳应改走「整层推进」动画。
- * 用 label 序列全等而不是长度或下标比较：长度相同但实体不同恰好是最阴险的情况。
+ * 允许逐柱过渡吗 —— 只有**同一批实体且同序**才允许。
+ * 注意它描述的是「数据层有没有 morph 资格」，不是「echarts 一定会补间」：
+ * 壳当前走 notMerge=true 整图替换，所以这句话在动画层面仍待真机确认。
  */
 export function canMorph(prev, next) {
-	if (!prev || !next || prev.type !== next.type) return false
-	if (prev.bands.length !== next.bands.length) return false
-	return prev.bands.every((b, i) => b.key === next.bands[i].key)
+	return morphState(prev, next) === 'same'
+}
+
+/**
+ * 两批柱子的实体关系，三态而不是布尔。
+ * 以前只有 canMorph 一个布尔，导致「换 Y 列」这种**实体没变、只是排序变了**
+ * 的情况被归进「实体集变了 → 只能整层推进」—— 那是错的叙述，实体集明明一模一样。
+ * @returns {'same'|'reorder'|'different'}
+ */
+export function morphState(prev, next) {
+	if (!prev || !next || prev.type !== next.type) return 'different'
+	const a = prev.bands || []
+	const b = next.bands || []
+	if (a.length !== b.length) return 'different'
+	let ordered = true
+	for (let i = 0; i < b.length; i++) if (a[i].key !== b[i].key) ordered = false
+	if (ordered) return 'same'
+	const set = new Set(a.map((x) => x.key))
+	return b.every((x) => set.has(x.key)) ? 'reorder' : 'different'
+}
+
+/**
+ * 把壳回传的点击载荷落到具体 band 上。
+ * 为什么不能只信 dataIndex：从逻辑层改了 spec 到视图层重绘完成之间有一个窗口，
+ * 期间用户点的还是旧图，回传的 dataIndex 却会被拿去查新 spec ——
+ * 结果是「点杭州、进了宁波」这种不报错的数据错。
+ * itemId 是数据身份：它在当前 bands 里找不到，说明图还停在上一层，
+ * 此时按 i 取会取到另一个实体，所以宁可返回 null 让调用方明确拒接。
+ */
+export function pickBand(bands, payload) {
+	if (!Array.isArray(bands)) return null
+	// 注意用 == null 而不是先判 typeof：`typeof null === 'object'`，
+	// 先走 typeof 会把 null 当对象直接交给下面的 p.key —— 断言集就是这么抓出它的
+	const p = payload == null ? {} : typeof payload === 'object' ? payload : { i: payload }
+	if (p.key != null && p.key !== '') {
+		return bands.find((b) => b && b.key === p.key) || null
+	}
+	return typeof p.i === 'number' ? bands[p.i] || null : null
 }
 
 /** 下钻后两层的实体重叠度（0~1）。壳用它决定要不要画「分裂」引导线 */

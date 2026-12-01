@@ -17,8 +17,12 @@ import {
 	buildBar,
 	toEChartsOption,
 	canMorph,
+	morphState,
+	pickBand,
+	EMPTY_SPEC,
 	overlapRatio,
 	entityKey,
+	fmtValue,
 	niceTicks,
 	MAX_ANIM_BANDS
 } from '../chart.js'
@@ -42,6 +46,14 @@ const MD_RATIO = `
 | A仓 | W39 | 80% |
 | B仓 | W38 | 70% |
 | B仓 | W39 | 100% |
+`
+
+/** 含负值的列。下钻场景里亏损/环比差值真会出现，而轴下限以前一律给 0 */
+const MD_NEG = `
+| 站点 | 盈亏 |
+|:--|--:|
+| A仓 | -50 |
+| B仓 | 10 |
 `
 
 const MD_TEXT = `
@@ -293,6 +305,141 @@ export function run() {
 	)
 	eq('父子层无交集时重叠为 0', overlapRatio({ type: 'bar', bands: [{ key: '甲' }] }, childLike), 0)
 	eq('入参缺失时重叠为 0 不抛错', overlapRatio(null, childLike), 0)
+
+	// ---------- 八、空态与残缺入参（v21 自检新增）----------
+	/*
+	 * 这一节的存在理由是一个真崩过的路径：buildBar 的早退分支只返了 5 个字段，
+	 * 而 toEChartsOption 在**另一个 computed** 里裸调，读到 spec.animation.enabled 就抛 TypeError
+	 * —— 渲染期异常等于白屏。当时 45 条全绿，因为它只投影过有数据的 spec。
+	 *
+	 * 还要记一条实测事实：parse() 对「只有表头没有数据行」的表会把 agg 判成 label，
+	 * 于是它走的是 pickColumns 抛错分支而不是这里的早退分支 —— 两条空表路径行为不同，
+	 * 早退分支必须手工构造 table 对象才测得到。本节破例不用 mk() 就是这个原因。
+	 */
+	const T_ROWS_EMPTY = {
+		columns: ['城市', '单量'],
+		rows: [],
+		agg: [{ name: '城市', agg: 'label' }, { name: '单量', agg: 'sum' }]
+	}
+	const T_KEY_EMPTY = {
+		columns: ['城市', '单量'],
+		rows: [['', '5'], ['  ', '6']],
+		agg: [{ name: '城市', agg: 'label' }, { name: '单量', agg: 'sum' }]
+	}
+	for (const [nm, tt] of [['rows 为空', T_ROWS_EMPTY], ['首列全空', T_KEY_EMPTY]]) {
+		const s = buildBar(tt)
+		ok(
+			`${nm}：早退 spec 字段齐全（x/y/ticks/animation 都得在）`,
+			!!(s.x && s.y && s.ticks && s.animation) && s.baseline === 0 && s.axisMin === 0,
+			Object.keys(s).join(',')
+		)
+		let e2 = null
+		try {
+			toEChartsOption(s)
+		} catch (e) {
+			e2 = e.message
+		}
+		push(`${nm}：★ 投影不抛错（抛了就整页白屏）`, e2 === null, `实际：${e2}`)
+		ok(`${nm}：bands 为空且带一句能看懂的 warning`, s.bands.length === 0 && s.warnings.length > 0, JSON.stringify(s.warnings))
+	}
+	const noThrow = (fn) => {
+		try {
+			fn()
+			return true
+		} catch (e) {
+			return false
+		}
+	}
+	ok('EMPTY_SPEC 可直接投影', noThrow(() => toEChartsOption(EMPTY_SPEC)), '')
+	ok('残缺 spec（空对象）投影不抛', noThrow(() => toEChartsOption({})), '')
+	ok('null 入参投影不抛', noThrow(() => toEChartsOption(null)), '')
+
+	// ---------- 九、轴下限：必须含 0，但不等于下限是 0 ----------
+	const sNeg = buildBar(mk(MD_NEG))
+	ok('非负数据轴下限仍为 0（原「不截断轴」语义不变）', sSum.axisMin === 0, `axisMin=${sSum.axisMin}`)
+	ok('含负值时轴下限向下包住它（负柱不会被整条裁掉）', sNeg.axisMin <= -50, `axisMin=${sNeg.axisMin}`)
+	ok('轴仍包含 0（这不是截断轴）', sNeg.baseline === 0 && sNeg.ticks.top >= 10, `top=${sNeg.ticks.top}`)
+	ok('含负值要说得出来，不能让人以为是没数据', sNeg.warnings.some((w) => /负值/.test(w)), JSON.stringify(sNeg.warnings))
+	push('投影后的 yAxis.min 等于 axisMin（负值不会被轴下界吃掉）', toEChartsOption(sNeg).yAxis.min === sNeg.axisMin, `${toEChartsOption(sNeg).yAxis.min} vs ${sNeg.axisMin}`)
+
+	// ---------- 十、Y 列取不到数不能是一张安静的空图 ----------
+	const T_NOVAL = {
+		columns: ['城市', '单量'],
+		rows: [['A', '—'], ['B', 'N/A']],
+		agg: [{ name: '城市', agg: 'label' }, { name: '单量', agg: 'sum' }]
+	}
+	const T_PARTIAL = {
+		columns: ['城市', '单量'],
+		rows: [['A', '—'], ['B', '30'], ['C', '70']],
+		agg: [{ name: '城市', agg: 'label' }, { name: '单量', agg: 'sum' }]
+	}
+	const sNoval = buildBar(T_NOVAL)
+	const sPartial = buildBar(T_PARTIAL)
+	push('实体进 bands 但值为 null（不静默丢行）', sNoval.bands.length === 2 && sNoval.bands.every((b) => b.value === null), JSON.stringify(sNoval.bands))
+	/*
+	 * 判据必须区分「全空」与「部分空」两套文案。上一版这里写的是 /取不到数值/，
+	 * 而两个分支的话术都含这四个字 —— 变异测试把全空分支短路后断言照样绿，
+	 * 那是断言自己的 bug，不是实现的问题。
+	 */
+	ok('全空要说清「图会是空的」，不能只用部分空那句充数', sNoval.warnings.some((w) => /图会是空的/.test(w)), JSON.stringify(sNoval.warnings))
+	ok('部分空要说清几个排到末尾', sPartial.warnings.some((w) => /1 个实体取不到数值/.test(w) && /排到末尾/.test(w)), JSON.stringify(sPartial.warnings))
+	push('部分空时 null 柱真的排在最后（不是丢掉）', sPartial.bands[sPartial.bands.length - 1].value === null && sPartial.bands[0].value === 70, JSON.stringify(sPartial.bands.map((b) => [b.key, b.value])))
+
+	// ---------- 十一、投影层归位（v21）----------
+	const oSum = toEChartsOption(sSum)
+	const oRate = toEChartsOption(sRatio)
+	ok('tooltip 结构由协议层给，不再只在壳里硬写', !!oSum.tooltip && oSum.tooltip.trigger === 'axis' && oSum.tooltip.confine === true, JSON.stringify(oSum.tooltip))
+	push('series.name 带上列名（否则 tooltip 会印出 undefined: 300）', oSum.series[0].name === '单量', `实际：${oSum.series[0].name}`)
+	/*
+	 * v21 浏览器实测把这条从「开 containLabel」反成「不得写 containLabel」：
+	 * echarts 6.1 里它是 legacy 开关，写了会打警告并降级成只算 axisLabel（不算轴名），
+	 * 不写则走默认 outerBoundsMode:'auto' —— 本来就不会裁大数值轴标签。
+	 */
+	ok('grid 不写已废弃的 containLabel，但边距仍是数字（靠 echarts 6 默认 outerBounds 收边）', oSum.grid.containLabel === undefined && typeof oSum.grid.left === 'number', JSON.stringify(oSum.grid))
+	ok('X 轴标签交给 echarts 判重叠而不是写死跳格', oSum.xAxis.axisLabel.interval === 'auto' && oSum.xAxis.axisLabel.hideOverlap === true, JSON.stringify(oSum.xAxis.axisLabel))
+	ok('非率值列的 axisLabel 里没有 formatter 键（undefined 会被序列化吞掉，破坏往返不丢字段）', !('formatter' in oSum.yAxis.axisLabel), JSON.stringify(oSum.yAxis.axisLabel))
+	ok('率值列的 Y 轴带 %（量纲只修一半等于没修）', oRate.yAxis.axisLabel.formatter === '{value}%', JSON.stringify(oRate.yAxis.axisLabel))
+	ok('单位跟着 data item 走而不是开自定义顶层 option 字段', oRate.series[0].data[0].unit === '%' && !('_unit' in oRate), JSON.stringify(oRate.series[0].data[0]))
+
+	// ---------- 十二、点击载荷不能只信下标 ----------
+	/*
+	 * 从逻辑层改了 spec 到视图层重绘完成之间有一个窗口，期间回传的 dataIndex 是旧图的。
+	 * 拿它去查新 bands 就是「点杭州、进了宁波」——不报错的数据错。
+	 */
+	const BANDS = [{ key: '杭州', label: '杭州' }, { key: '宁波', label: '宁波' }]
+	eq('pickBand 按 itemId 命中（即使 i 不一致也以身份为准）', (pickBand(BANDS, { i: 1, key: '杭州' }) || {}).key, '杭州')
+	push('★ 旧层残留时拒接而不是按下标猜', pickBand(BANDS, { i: 0, key: '广州' }) === null, 'key 找不到却按 i 取，就是数据错')
+	eq('pickBand 兼容纯下标载荷', (pickBand(BANDS, 1) || {}).key, '宁波')
+	eq('pickBand 下标越界返回 null', pickBand(BANDS, 9), null)
+	eq('pickBand bands 不是数组返回 null', pickBand(null, 0), null)
+	eq('pickBand 空载荷返回 null', pickBand(BANDS, null), null)
+
+	// ---------- 十三、morph 三态 ----------
+	const PAIR = { type: 'bar', bands: [{ key: 'a' }, { key: 'b' }] }
+	eq('同批同序 = same', morphState(PAIR, { type: 'bar', bands: [{ key: 'a' }, { key: 'b' }] }), 'same')
+	eq('★ 同批仅换序 = reorder（实体集没变，不能报成「实体集变了」）', morphState(PAIR, { type: 'bar', bands: [{ key: 'b' }, { key: 'a' }] }), 'reorder')
+	eq('含不同实体 = different', morphState(PAIR, { type: 'bar', bands: [{ key: 'a' }, { key: 'c' }] }), 'different')
+	eq('柱数不等 = different', morphState(PAIR, { type: 'bar', bands: [{ key: 'a' }] }), 'different')
+	ok('canMorph 与 morphState===same 同口径', canMorph(PAIR, PAIR) === true && canMorph(PAIR, { type: 'bar', bands: [{ key: 'b' }, { key: 'a' }] }) === false, '')
+
+	// ---------- 十四、显示口径（v21 浏览器实测补）----------
+	/*
+	 * 浏览器里看到完成率列的 tooltip 印 `96.1667%`，而轴上是 0%/25%/50%。
+	 * value 带 toFixed(4) 是给柱高用的，不能拿去直接给人看；
+	 * 而“留几位”属于数据语义，写在壳里就等于每个壳各自一套，所以放到协议层。
+	 */
+	eq('fmtValue 率值最多留 2 位（就是实测到 96.1667% 那一条）', fmtValue(96.1667, '%'), '96.17%')
+	eq('fmtValue 千级整数加千分位', fmtValue(38100, ''), '38,100')
+	eq('fmtValue 负值保住符号（不能因为取绝对值就把亏损画成正数）', fmtValue(-1234.567, ''), '-1,235')
+	push('fmtValue 对 null/undefined/Infinity 一律给 —，不给空串也不给 NaN',
+		fmtValue(null, '%') === '—' && fmtValue(undefined, '') === '—' && fmtValue(Infinity, '') === '—',
+		`实际 ${JSON.stringify([fmtValue(null, '%'), fmtValue(undefined, ''), fmtValue(Infinity, '')])}`)
+	eq('率值 data item 带 text，tooltip 直接用它', oRate.series[0].data[0].text, '85%')
+	push('取不到数的柱子 text 也是 —（不能显示成 undefined 或 0）',
+		toEChartsOption(sNoval).series[0].data.every((d) => d.text === '—'),
+		JSON.stringify(toEChartsOption(sNoval).series[0].data.map((d) => [d.value, d.text])))
+	ok('text 是字符串而不是 undefined（JSON 往返不丢字段这条强不变量不能破）',
+		typeof oSum.series[0].data[0].text === 'string', JSON.stringify(oSum.series[0].data[0]))
 
 	return out
 }

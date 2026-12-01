@@ -30,7 +30,7 @@
 | `src/utils/transform.js` | 197 | `bd09ToGcj02` / `gcj02ToBd09` / `wgs84ToGcj02` / `gcj02ToWgs84` / `convert` / `outOfChina` + 6 个常量 | 零依赖，可单独搬 |
 | `src/utils/mdparse.js` | 231 | `parse` / `splitRow` / `isDivider` / `parseAligns` / `toNumber` / `inferAgg` | 零依赖 |
 | `src/utils/drill.js` | 213 | `createDrill` / `buildIndex` / `normLabel` / `childOf` / `enter` / `popTo` / `distinctEntities` / `drillableCount` / `naiveSum` / `weightedRatio` | `import { toNumber } from './mdparse.js'`（相对路径，同目录） |
-| `src/utils/chart.js` | 255 | `buildBar` / `toEChartsOption` / `canMorph` / `overlapRatio` / `entityKey` / `pickColumns` / `niceTicks` / `periodColIndex` / `MAX_ANIM_BANDS` | `mdparse.js` + `drill.js`（相对路径）。**它不 import echarts**，所以选型可逆、断言网能在 Node 直跑；`toEChartsOption` 的输出必须 JSON-safe |
+| `src/utils/chart.js` | 399 | `buildBar` / `toEChartsOption` / `canMorph` / `morphState` / `pickBand` / `EMPTY_SPEC` / `fmtValue` / `overlapRatio` / `entityKey` / `pickColumns` / `niceTicks` / `periodColIndex` / `MAX_ANIM_BANDS` | `mdparse.js` + `drill.js`（相对路径）。**它不 import echarts**，所以选型可逆、断言网能在 Node 直跑；`toEChartsOption` 的输出必须 JSON-safe。`EMPTY_SPEC` / `pickBand` / `morphState` / `fmtValue` 是 v21 自检新增的导出口，缺一个就说明搬漏了（`check:port` 有专条盯它） |
 | `src/utils/providers.js` | 429 | `PROVIDERS` / `MODE_MAP` / `MODE_LABEL` / `CANONICAL_COORD` / `WEB_ITEM_LABEL` / `toProviderCoord` / `findProvider` / `resolveMode` / `buildSheetItems` / `buildSheetIds` / `openMapPicker` | `transform.js` + `constants.js`（都是相对路径）；**`direction/marker/webFallback` 可直接搬，`openMapPicker` 里的 URL 参数属文档值未经真机验证** |
 | `src/utils/constants.js` | 13 | `URI_SRC` | 必须与 `providers.js` 同批搬：它的存在就是为了 `providers.js` 能避开 `@/` 别名（见第 6 节） |
 | `src/utils/__tests__/providers.spec.js` | 198 | `run() → 44 条` | `providers.js` + `transform.js`；**零 uni / 零 DOM，可在 Node 直跑** |
@@ -38,12 +38,12 @@
 | `src/utils/__tests__/transform.spec.js` | 142 | `run() → 15 条`（14 通过 + 1 待补） | 待补那条等 T1.2 的外部真值 |
 | `src/utils/__tests__/drill.spec.js` | 173 | `run() → 33 条` | `src/mock/drillDoc.js`（30 行小样例） |
 | `src/utils/__tests__/bigdoc.spec.js` | 253 | `run() → 47 条` | `src/mock/weekly-report.{md,js}` |
-| `src/utils/__tests__/chart.spec.js` | 298 | `run() → 45 条` | `chart.js` + `src/mock/weekly-report.md`（夹具走 `parse()` 现算，不手填 agg） |
-| `scripts/mutate-chart.mjs` | 107 | `npm run mutate:chart`，6 个变异逐个验守卫 | 与 `chart.spec.js` 同批。**它改的是源文件**（ESM 导出绑定只读，运行时改属性会抛 TypeError），脚本**自己**在末尾逐字节比对原内容并在不一致时退 1 —— 别拿 `git diff` 当复原证据（未跟踪的新文件对它恒为空） |
+| `src/utils/__tests__/chart.spec.js` | 445 | `run() → 88 条` | `chart.js` + `src/mock/weekly-report.md`（夹具走 `parse()` 现算，不手填 agg）。十四节是 v21 自检补的 43 条 |
+| `scripts/mutate-chart.mjs` | 153 | `npm run mutate:chart`，20 个变异逐个验守卫 | 与 `chart.spec.js` 同批。**它改的是源文件**（ESM 导出绑定只读，运行时改属性会抛 TypeError），脚本**自己**在末尾逐字节比对原内容并在不一致时退 1 —— 别拿 `git diff` 当复原证据（未跟踪的新文件对它恒为空） |
 | `src/pages/lab/lab.vue` 里的两个块 | — | 页面内联 `<script module="rc" lang="renderjs">` + 选项式桥接 `<script>` | **图表壳本体（v19）**，也是本清单里唯一有 npm 依赖的一件（要 `npm i echarts`）。它不受第 0 节第 1 条约束，但**必须内联在页面里，不能做成组件**（v19 真机实测：组件内 renderjs 块不执行）。另需一个选项式 `<script>` 块接 callMethod，因为 callMethod 只认选项式 methods |
 | ~~`src/components/bar-chart/bar-chart.vue`~~ | — | **v19 已删除** | 旧方案：把 renderjs 壳做成 `.vue` 组件。**它编译得过、不报错，但 App 真机上整个块不执行**（v18 对照实验证实）。删它是为了不让搬运者拷一个看上去很正常的错件 —— 要看正确写法请看 `lab.vue` |
 | `scripts/check.mjs` | 96 | CLI 跑批，失败退码 1 | `package.json` 里的 `check*` 脚本 |
-| `scripts/check-port.mjs` | 255 | **本清单的可执行部分（37 条）**，见第 5 节 | 无（夹具内联，故意不依赖任何 demo 文件） |
+| `scripts/check-port.mjs` | 320 | **本清单的可执行部分（42 条）**，见第 5 节 | 无（夹具内联，故意不依赖任何 demo 文件） |
 
 关于 mock 文件要说明一句，否则容易搬错：`src/mock/weekly-report.md` 是**测试夹具**而不是演示数据。
 它存在的理由是「小样例测不出来的东西只有在真实体量下才暴露」（见第 5 节第 1 条）。
@@ -173,20 +173,55 @@
     正解：`toEChartsOption` 不输出任何函数，需要函数的东西（formatter）在 renderjs 层补上；`lab.vue` 的 `rc` 块另有 `findFns()` 反向检出漏网的函数。
     通用形式：**任何跨层传递的配置，先问一遍「JSON 往返后键路径还全等吗」。**
 
-13. **量纲与基线：率值列要 ×100 且聚合只能 avg，`yAxis.min` 恒为 0**。
+13. **量纲与基线：率值列要 ×100 且聚合只能 avg，轴必须含 0**。
     `toNumber('90%')` 给的是 **0.9 而不是 90**；若列元信息写着 `unit: '%'` 而柱高仍是 0~1 小数，图上就会标成「0.9%」—— 静默错 100 倍。
     **这不是假想**：本轮写 `chart.js` 时就是这么错的，由量纲自洽断言当场抓出（修法是 `scale = agg === 'ratio' ? 100 : 1`）。
-    另一半是轴：`min` 交给 ECharts 自动取值会把 5% 的真实差画成两倍高 —— 这是图表路线特有的「数字对、图形骗人」，所以 `baseline` 字段存在且必须进 `yAxis.min`。
+    另一半是轴：`min` 交给 ECharts 自动取值会把 5% 的真实差画成两倍高 —— 这是图表路线特有的「数字对、图形骗人」。
+    v21 把它说得更准：这条的真正意思是**「轴必须包含 0」而不是「下限必须是 0」**——
+    恒给 0 会把负值柱子整条裁掉（亏损、环比差值这种列看上去就是「没数据」），所以有 `spec.axisMin` 向下包住负值，基线仍从 0 读。
 
-> `check:port` 已对第 **1–7** 条做了行为判据，对第 **11–13** 条只做结构/纯度/条数三项包络（共 37 条，全部不依赖 demo 文件；v15 由 31 → 32，v16 由 32 → 37，新增的是 `check:providers` / `check:chart` 两条存在性检查与 chart 的文件、纯度、条数三项）；
+14. **投影层（`spec → option`）不得假设 spec 字段齐全，且必须自己兜住异常**。（v21 实测白屏）
+    `buildBar` 的早退分支以前只返 5 个字段，而 `toEChartsOption` 读 `spec.animation.enabled` → `TypeError`。
+    页面里的 `try/catch` 只包了 `buildBar`，投影在**另一个 computed** 里裸调 —— 投影一抛就是**渲染期异常，整页白屏**。
+    触发条件也很沉默：一张只有表头的表、一个首列全空的表、一个新加的空白子层都会命中，而正常数据下永远不响。
+    正解两处：早退分支从单一真相源 `EMPTY_SPEC` 展开（不另写一份），投影 computed 自己 `try/catch` 兜一个空 series。
+    通用形式：**只要一个纯函数的输出会喂给渲染链路，它的异常就得当白屏预防。**
+
+15. **视图层回传点击不能只带下标**。（v21）
+    从逻辑层改了 spec 到视图层重绘完成之间有一个窗口，期间用户点的还是旧图，回传的 `dataIndex` 却会被拿去查新 `bands` ——
+    结果是**「点杭州、进了宁波」这种不报错的数据错**。
+    正解：壳回传 `{ i, key }`（`key` 取 data item 上的 `itemId`），接收端 `pickBand` 优先认身份；
+    身份在当前 bands 里找不到就返回 `null` 让页面明确拒接（「载荷对不上，已忽略」），**不得退回按下标猜**。
+    通用形式：**任何「视图层回传下标 → 逻辑层按下标查数组」的通路，都要重看一遍这条。**
+
+16. **错误提示不能写进图表挂载容器**。（v21）
+    给 echarts 挂载的那个节点赋 `textContent` 会把它内部的 canvas 子树整体清掉，而 `this.chart` 仍指向已脱离文档的实例，
+    之后每次 `setOption` 都画在空气里 —— **图再也回不来**。只在出错时触发，所以平时根本看不出来。
+    正解：另开一个独立节点（本仓库是 `#chart-msg`）写视图层错误。
+    同理：back 按钮之类的绝对定位覆盖层必须是容器的**兄弟**，不能塞进容器里面。
+
+17. **尺寸重绘有两条路，它们盖的不是同一种场景**。（v21 浏览器实测分出来的）
+    `window.addEventListener('resize')` 只管转屏 / 分屏 / 键盘这种**视口**变化；
+    只改外层布局（父级 `max-width`、字体缩放、兄弟节点增减）时视口没变，**它不触发** ——
+    实测那时 canvas 保持旧尺寸、图区直接发黑/被裁。
+    正解：优先用 `ResizeObserver` 盯容器本身（配 rAF 合帧，否则容易碰出 loop 噪声），`window resize` 当兜底。
+    代价记账：官方禁止卸载钩子（下面第 ④ 条），所以两个监听都摸不掉，只能靠 webview 回收；
+    将来页面改成不销毁的复用容器，这里会变成泄漏点。
+
+> `check:port` 已对第 **1–7** 条做了行为判据，对第 **11–17** 条做了结构/纯度/条数与 v21 新补的四项包络（共 42 条，全部不依赖 demo 文件；v15 由 31 → 32，v16 由 32 → 37，v21 由 37 → 42：新增 chart.js 导出面、空表投影不抛、pickBand 语义、renderjs 卸载钩子与错误落点五项）；
 > 第 8 条是结构性认识，测试守不住，只能靠本文传递 —— 搬的时候自己记得。
 > 第 **9–10** 条由 `providers.spec.js`（44 条）守着，并用 `npm run mutate:providers` 反向验过：5 个变异全被抓到。
-> 第 **11–13** 条由 `chart.spec.js`（45 条）守着，并用 `npm run mutate:chart` 反向验过：6 个变异全被抓到。
+> 第 **11–17** 条由 `chart.spec.js`（88 条）守着，并用 `npm run mutate:chart` 反向验过：20 个变异全被抓到。
 >
 > ⚠ **v16 的一条过修记录，值得照搬做法而不是照搬结论**：`mutate:chart` 初跑时，key 变异是靠「spec 自身抛异常」被记成抓到的 ——
 > 那是低质量覆盖：断言集一条也没跑完，汇报时说不清守住了什么。根因在断言里写了 `spec.bands.find(...).value`，
 > key 一旦失去区分度整个 spec 就崩。改法是加 `bandOf()` 兼容取值（取不到返回 `{ value: null }`），
 > 改完同一个变异被 **12 条具体断言**抓到。**凡「靠异常抓到变异」的覆盖都要这样重做一遍。**
+>
+> ⚠ **v21 又添了一条同类记录**：变异 `null_all_no_warning` 第一轮**漏网**。
+> 原因不在实现而在断言：两条 warnings 分支的文案都含「取不到数值」四个字，拿它当判据等于只钉住了一个分支。
+> 改法是两套文案各钉各的（「图会是空的」 vs 「1 个实体取不到数值」+「排到末尾」）并补一个部分空夹具。
+> **判据用公共子串 = 伪覆盖；变异测试能把这件事抖出来，靠眼睛看不行。**
 
 ---
 
@@ -218,6 +253,20 @@
      它的实际后果不是“少一个钩子”，而是**没人知道它会不会让整块 renderjs 初始化失败** —— 往视图层块里写卸载钩子是待验证风险项，不是风格问题；
   ⑤ ★**块必须内联在页面里，不能放在 `.vue` 组件里**（v18 真机对照实验、v19 定论）。官方只写了一句“目前仅支持内联使用”，未解释组件算不算 —— 现在有了答案：**不算**，且失败方式是静默的（编译通过、不报错、图就是空白）。这是本清单里代价最大的一条，因为一个“看上去很正常的组件壳”可以跟正确写法并存好几轮真机测试而不被发现。
   平台矩阵：App √（2.5.5+、仅 vue）/ H5 √ / 小程序 x。**小程序端要图得另走一套（canvas 组件或 uCharts），本样板的图表壳不适用于它。**
+- **echarts 得按 6.x 写，v21 实装版本 6.1.0**（`node_modules/echarts/package.json` 量出来的，不是文档推的）。两条已踩过的差异：
+  ① `grid.containLabel` 在 v6 是 **legacy 开关**：不 `use(LegacyGridContainLabel)` 就会打控制台警告，
+     且走 `layOutGridByOuterBounds(..., 'axisLabel', ...)` 这条降级支（只算轴标签、不算轴名）；
+     不写它则走默认 `outerBoundsMode:'auto' + outerBoundsContain:'all'`，**本来就会把标签与轴名一起收进容器**。
+     本仓库靠浏览器实测发现这句（控制台只有一条警告，功能看着完全正常），现在**刻意不写 containLabel**；
+     降到 echarts 5.x 的目标仓库需改回 `containLabel: true`（v5 没有 outerBounds）。
+  ② `getInstanceByDom` 靠的是 `setAttribute('_echarts_instance_', id)`，所以直接读 `el._echarts_instance_` 探不出来：
+     `el._echarts_instance_ !== undefined` 恒为 false —— **拿它当「echarts 没挂载」的判据会误判**，要用 `getAttribute`。
+- **改带 renderjs 的多块 SFC 后，H5 dev 的 HMR 不可靠**（v21 实测）。
+  控制台会报 `Single file component can contain only one <script> element` 然后某个资源 500，
+  但 `npx uni build` 同样源码能过 —— **那不是语法错，是 HMR 路径处理不了三块 script（`<script>` + `<script setup>` + renderjs）**。
+  后果很坑：你在浏览器里看到的是旧代码，会误判「修改没生效」并去做多余的返工（v21 白跑一轮）。
+  做法：改完 lab.vue 必须**整页刷新或重启 dev server**，并先用一个只在新代码里存在的标识（本仓库是那一行 `Y：` 标签）
+  判新旧，再开始看行为。
 
 ---
 
@@ -226,13 +275,14 @@
 在新仓库根目录跑下面几条，**期望值如下**：
 
 ```
-npm run check:port        → 通过 37 / 失败 0
-npm run check             → 合计：通过 183 / 失败 0 / 待补 1
+npm run check:port        → 通过 42 / 失败 0
+npm run check             → 合计：通过 226 / 失败 0 / 待补 1
 npm run mutate:providers  → 全部变异都被抓到，守卫不是装饰。
 npm run mutate:chart      → 全部变异都被抓到，守卫不是装饰。＋末行「chart.js 已逐字节复原。」
 ```
 
-（v16 现值：check 由 138 → 183 是 `chart.spec.js` 的 45 条；check:port 由 32 → 37。为何 `mutate:chart` 必须看到末行那句而不是自己去跑 `git diff`：它靠改写 `chart.js` 做源码级变异，而 **`git diff` 对未跟踪文件恒为空**，拿它当复原凭据等于没验。）
+（v16 现值：check 138 → 183，check:port 32 → 37；v21 现值：check 183 → 226（`chart.spec.js` 由 45 → 88），check:port 37 → 42，`mutate:chart` 由 6 个变异 → 20 个。
+为何 `mutate:chart` 必须看到末行那句而不是自己去跑 `git diff`：它靠改写 `chart.js` 做源码级变异，而 **`git diff` 对未跟踪文件恒为空**，拿它当复原凭据等于没验。）
 
 - 前者守的是**不变量**（纯函数没被污染、锚定还在、归一化还在、断言网还在、环境前提还在）。
 - 后者验的是**逻辑对不对**。
@@ -260,7 +310,10 @@ npm run mutate:chart      → 全部变异都被抓到，守卫不是装饰。�
 - 三种下钻路线的取舍（每层给表 > 只给明细前端 group by > 只给汇总回问 Agent）里，
   **只有路线 ① 被实现并验过**。路线 ② 未实现 —— `drill.js` 里没有 `groupBy`，
   只有 `naiveSum` / `weightedRatio` 两个用来演示“率值不可加”的函数；路线 ③ 未做。
-- **图表这一层的证据只到「纯函数对 + 编译分层对」为止**（v16）。
-  `chart.js` 的 45 条断言全绿只能证明 **spec 算得对**，不能证明图上画的就是这个 spec（中间隔着 renderjs 序列化 + ECharts 自己的渲染）。
-  选型本身的代价也要记账：视图层 chunk 实测 `app-renderjs.js` 约 **500KB**（513,068 字节，含 echarts+zrender），
+- **图表这一层的证据：纯函数对 + 编译分层对 + H5 浏览器实跑对（v21），但 App 真机仍零证据**。
+  v21 拿到的硬证据（本地 H5，真 DOM）：canvas 出图、点柱子确实下钻（三层）、back 逐层回退且顶层变灰、
+  完成率列轴与 tooltip 都带 `%`、11 柱层标签斜排不重字、容器改窄 canvas 跟着重绘、console 零 error。
+  仍未看的：App 真机上 `echarts.init` 能不能跑、`:change:prop` 首绘、callMethod 能不能送到逻辑层桥、
+  绝对定位按钮会不会被原生层盖住 —— **这四件在真机上仍一件没验，不能拿 H5 的结果当它们的结论。**
+  选型本身的代价也要记账：视图层 chunk 实测 `app-renderjs.js` 约 **500KB**（513,716 字节 v21 重量，含 echarts+zrender），
   动画节奏、默认 tooltip、主题全在库手里 —— 这些只能靠 spec 层隔离来保证可逆，不能靠断言保证正确。
