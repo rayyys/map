@@ -13,7 +13,8 @@
 
 搬走任何一件之前先认下这三条，它们不是风格偏好，每条都对应一次真实返工：
 
-1. **逻辑层零 DOM、零 `uni.*`、零网络**。`mdparse.js` / `drill.js` / `transform.js` 全部是纯函数，输入字符串输出普通对象。破这个口会**同时**毁掉 App 端（逻辑层是 jscore，没有 `document`）和将来的网页移植。
+1. **逻辑层零 DOM、零 `uni.*`、零网络**。`mdparse.js` / `drill.js` / `transform.js` / `chart.js` 全部是纯函数，输入字符串输出普通对象。破这个口会**同时**毁掉 App 端（逻辑层是 jscore，没有 `document`）和将来的网页移植。
+   ⚠ **适用边界（v16 补）**：这条只约束 `src/utils/*`。`src/components/bar-chart/bar-chart.vue` 的 `<script lang="renderjs">` 块是**唯一被允许碰 `document` 的地方**，因为它跑在视图层（App-vue 是 webview，有真 DOM）。把这条误读成“全项目不得出现 document”会得出“ECharts 用不了”的错误结论；反过来，拿 renderjs 当口子往逻辑层写 DOM 代码同样是破口。
 2. **可下钻的数据必须来自自己解析出的 `{columns, rows}`，不能来自渲染后的 HTML**。小程序与 App 端 `rich-text` 内部的节点**绑不了点击**（它不是组件树），`v-html` 又毁跨端。这是下钻能不能做的根前提，不是性能问题。
 3. **带 `Map` 或循环引用的对象不要交给 `reactive`**。Proxy 包裹后方法会丢 `this` 绑定。lab 页的做法是：drill 实例存普通变量，只把要渲染的 `table` / `breadcrumb` 拷进 `ref`。
 
@@ -28,6 +29,7 @@
 | `src/utils/transform.js` | 197 | `bd09ToGcj02` / `gcj02ToBd09` / `wgs84ToGcj02` / `gcj02ToWgs84` / `convert` / `outOfChina` + 6 个常量 | 零依赖，可单独搬 |
 | `src/utils/mdparse.js` | 231 | `parse` / `splitRow` / `isDivider` / `parseAligns` / `toNumber` / `inferAgg` | 零依赖 |
 | `src/utils/drill.js` | 213 | `createDrill` / `buildIndex` / `normLabel` / `childOf` / `enter` / `popTo` / `distinctEntities` / `drillableCount` / `naiveSum` / `weightedRatio` | `import { toNumber } from './mdparse.js'`（相对路径，同目录） |
+| `src/utils/chart.js` | 255 | `buildBar` / `toEChartsOption` / `canMorph` / `overlapRatio` / `entityKey` / `pickColumns` / `niceTicks` / `periodColIndex` / `MAX_ANIM_BANDS` | `mdparse.js` + `drill.js`（相对路径）。**它不 import echarts**，所以选型可逆、断言网能在 Node 直跑；`toEChartsOption` 的输出必须 JSON-safe |
 | `src/utils/providers.js` | 429 | `PROVIDERS` / `MODE_MAP` / `MODE_LABEL` / `CANONICAL_COORD` / `WEB_ITEM_LABEL` / `toProviderCoord` / `findProvider` / `resolveMode` / `buildSheetItems` / `buildSheetIds` / `openMapPicker` | `transform.js` + `constants.js`（都是相对路径）；**`direction/marker/webFallback` 可直接搬，`openMapPicker` 里的 URL 参数属文档值未经真机验证** |
 | `src/utils/constants.js` | 13 | `URI_SRC` | 必须与 `providers.js` 同批搬：它的存在就是为了 `providers.js` 能避开 `@/` 别名（见第 6 节） |
 | `src/utils/__tests__/providers.spec.js` | 198 | `run() → 44 条` | `providers.js` + `transform.js`；**零 uni / 零 DOM，可在 Node 直跑** |
@@ -35,8 +37,11 @@
 | `src/utils/__tests__/transform.spec.js` | 142 | `run() → 15 条`（14 通过 + 1 待补） | 待补那条等 T1.2 的外部真值 |
 | `src/utils/__tests__/drill.spec.js` | 173 | `run() → 33 条` | `src/mock/drillDoc.js`（30 行小样例） |
 | `src/utils/__tests__/bigdoc.spec.js` | 253 | `run() → 47 条` | `src/mock/weekly-report.{md,js}` |
-| `scripts/check.mjs` | 94 | CLI 跑批，失败退码 1 | `package.json` 里的 `check*` 脚本 |
-| `scripts/check-port.mjs` | 248 | **本清单的可执行部分（32 条）**，见第 5 节 | 无（夹具内联，故意不依赖任何 demo 文件） |
+| `src/utils/__tests__/chart.spec.js` | 298 | `run() → 45 条` | `chart.js` + `src/mock/weekly-report.md`（夹具走 `parse()` 现算，不手填 agg） |
+| `scripts/mutate-chart.mjs` | 107 | `npm run mutate:chart`，6 个变异逐个验守卫 | 与 `chart.spec.js` 同批。**它改的是源文件**（ESM 导出绑定只读，运行时改属性会抛 TypeError），脚本**自己**在末尾逐字节比对原内容并在不一致时退 1 —— 别拿 `git diff` 当复原证据（未跟踪的新文件对它恒为空） |
+| `src/components/bar-chart/bar-chart.vue` | 163 | 组件 `<bar-chart :option @pick @env>` | **本清单里唯一有 npm 依赖的一件**：要 `npm i echarts`（按需引入 `echarts/core` + `BarChart` + `Grid/Tooltip` + `CanvasRenderer`）。另：它不受第 0 节第 1 条约束，且 **App 端 renderjs 未真机验证**（见第 2 节） |
+| `scripts/check.mjs` | 96 | CLI 跑批，失败退码 1 | `package.json` 里的 `check*` 脚本 |
+| `scripts/check-port.mjs` | 255 | **本清单的可执行部分（37 条）**，见第 5 节 | 无（夹具内联，故意不依赖任何 demo 文件） |
 
 关于 mock 文件要说明一句，否则容易搬错：`src/mock/weekly-report.md` 是**测试夹具**而不是演示数据。
 它存在的理由是「小样例测不出来的东西只有在真实体量下才暴露」（见第 5 节第 1 条）。
@@ -53,6 +58,7 @@
   搬过去后第一件事是跑一遍真机，然后把结论回填成每个 provider 对象里的注释。
 - **`transform.spec.js` 的 1 条待补**：`与厂商公开值对照` 需要外部真值（用高德 Web 服务检索同一 POI 拿它的坐标做基准），本仓库没有。别把它改成 `pass: true` 来让总数好看。
 - **阶段 6（真机渲染）整个未做**。所有性能与交互结论来自 H5 dev 与 Node 断言，App webview 与小程序端的实际表现**没有一行证据**。
+- **`bar-chart.vue` 在 App 端到底能不能跑，零证据**（v16）。有的只是编译期证据：`app-service.js` 里 `zrender` 出现 0 次、`app-renderjs.js` 里 25 次 —— 说明 echarts 确实被分包到了视图层，逻辑层保持纯净。但三件事仍未验：① renderjs 块在真机上是否真的执行（⑤ 段探针显示「未回传」就是不执行）；② `echarts.init` 在那个 DOM 节点上能否成功；③ 点击回调里 `dataIndex` 是否稳定。**这三条是选型的命门，属 T2.3，别让它们躲在构建成功后面。**
 
 ---
 
@@ -72,7 +78,7 @@
 
 ## 4. 只属于 demo 的脚手架（别搬）
 
-- `src/pages/lab/lab.vue`（481 行）：实验台，样式不是交付样式。它的价值在**几段交互写法**——`v-for` 渲染表格而非 `rich-text`、30 行分页、drill 实例不进 `reactive`、两套断言共用一个渲染入口。要看就抄这几点，别搬整页。
+- `src/pages/lab/lab.vue`（629 行）：实验台，样式不是交付样式。它的价值在**几段交互写法**——`v-for` 渲染表格而非 `rich-text`、30 行分页、drill 实例不进 `reactive`、多套断言共用一个渲染入口、⑤ 段的图与表**共用同一个 drill 实例**（所以图只是同一份 spec 的另一个壳，点柱子等于点行）。要看就抄这几点，别搬整页。
 - `src/config.js` 的 `SHOW_LAB_ENTRY`、`pages.json` 里的 lab 注册：真机调试用的入口开关。
 - `scripts/gen-mock-doc.mjs`（283 行）+ `scripts/probe-bigdoc.mjs`（89 行）：mock 生成器与探针。新项目有真数据后，生成器的作用退化为「构造边界 case」。
 - `server/.env` 里的三家 key：**验证型且已在对话/截图中明文出现过**，等同泄露。不要复制进新仓库，更不得写进任何提交物。
@@ -144,9 +150,32 @@
     为什么算静默错：跳转本身成功、无任何报错，除非肉眼比对否则没人发现。
     通用形式：**任何「渲染列表 + 按下标回查数据」的控件，下标必须来自同一次排序。**
 
-> `check:port` 已对第 **1–7** 条做了行为判据（共 32 条，全部不依赖 demo 文件；v15 由 31 → 32，新增的是「`package.json` 里必须存在 `check:providers`」这条断言网存在性检查）；
+11. **柱子的身份（key）必须是数据身份，既不能用渲染下标，也不能削后缀**。
+    两种错法都不报错：用 `index` / `:key="'r' + ri"` 做身份，换层时动画会在**错误的两根柱之间**插值 —— 看着很顺，实际在说谎；
+    用 `normLabel`（削「仓/市/店」后缀）做身份，「广东省」与「广东店」撞 key，**两根柱静默合成一根**，柱数变少而总量看着正常。
+    所以 `chart.js` 的 `entityKey` 刻意只做 `trim`，并在注释里写明为什么不复用 `normLabel`。
+    判据：柱数 == `distinctEntities(表).length`（跨源比对，不是自己跟自己对）。⚠ 这条有反面教材：`drill.js` 里 `normLabel` 造成的同层覆盖是**已知且已记** `collisions` 的（第 6 条），别把它当成可以照搬到图表身份的写法。
+
+12. **跨层传的 option 必须 JSON-safe**。
+    App 端逻辑层 → renderjs 视图层只能靠 `:prop` 序列化，**函数字段会静默消失**（不报错、不崩，就是 undefined）。
+    典型形态：把 `tooltip.formatter` 写在逻辑层 → H5 上一切正常，真机上 tooltip 空白。
+    正解：`toEChartsOption` 不输出任何函数，需要函数的东西（formatter）在 renderjs 层补上；`bar-chart.vue` 另有 `findFns()` 反向检出漏网的函数。
+    通用形式：**任何跨层传递的配置，先问一遍「JSON 往返后键路径还全等吗」。**
+
+13. **量纲与基线：率值列要 ×100 且聚合只能 avg，`yAxis.min` 恒为 0**。
+    `toNumber('90%')` 给的是 **0.9 而不是 90**；若列元信息写着 `unit: '%'` 而柱高仍是 0~1 小数，图上就会标成「0.9%」—— 静默错 100 倍。
+    **这不是假想**：本轮写 `chart.js` 时就是这么错的，由量纲自洽断言当场抓出（修法是 `scale = agg === 'ratio' ? 100 : 1`）。
+    另一半是轴：`min` 交给 ECharts 自动取值会把 5% 的真实差画成两倍高 —— 这是图表路线特有的「数字对、图形骗人」，所以 `baseline` 字段存在且必须进 `yAxis.min`。
+
+> `check:port` 已对第 **1–7** 条做了行为判据，对第 **11–13** 条只做结构/纯度/条数三项包络（共 37 条，全部不依赖 demo 文件；v15 由 31 → 32，v16 由 32 → 37，新增的是 `check:providers` / `check:chart` 两条存在性检查与 chart 的文件、纯度、条数三项）；
 > 第 8 条是结构性认识，测试守不住，只能靠本文传递 —— 搬的时候自己记得。
 > 第 **9–10** 条由 `providers.spec.js`（44 条）守着，并用 `npm run mutate:providers` 反向验过：5 个变异全被抓到。
+> 第 **11–13** 条由 `chart.spec.js`（45 条）守着，并用 `npm run mutate:chart` 反向验过：6 个变异全被抓到。
+>
+> ⚠ **v16 的一条过修记录，值得照搬做法而不是照搬结论**：`mutate:chart` 初跑时，key 变异是靠「spec 自身抛异常」被记成抓到的 ——
+> 那是低质量覆盖：断言集一条也没跑完，汇报时说不清守住了什么。根因在断言里写了 `spec.bands.find(...).value`，
+> key 一旦失去区分度整个 spec 就崩。改法是加 `bandOf()` 兼容取值（取不到返回 `{ value: null }`），
+> 改完同一个变异被 **12 条具体断言**抓到。**凡「靠异常抓到变异」的覆盖都要这样重做一遍。**
 
 ---
 
@@ -163,18 +192,26 @@
   **当初否决了 vite 的 `?raw` 导入方案**：App 端未验证、Node 跑断言时也不认。
 - **Windows 下动态 `import()` 必须传 `file://` URL**，传 `d:\...` 绝对路径会报 `Only URLs with a scheme in: file, data, and node`。本仓库的 `check-port.mjs` 自己就踩过（`pathToFileURL` 修）。
 - **PowerShell 控制台看 UTF-8 输出会乱码**（`Get-Content` 默认 ANSI）。要读中文产物先 `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8`，或直接用文件读取工具。
+- **renderjs 的三条硬约束（v16，来自官方文档，不是推断）**：
+  ① **vue3 项目不支持 `<script setup>` 写法** —— 所以 `bar-chart.vue` 内部用选项式，而引用方 `lab.vue` 仍是 `script setup`，两者共存靠构建结果判定（已验：双端 Build complete）；
+  ② 官方**不建议在 renderjs 里直接 import 大型类库**，推荐动态创建 `script` 注入 —— 本仓库先走 import（vite 打进视图层 chunk），真机若报体积超标/`echarts` 未定义就改注入 `static/echarts.min.js`；
+  ③ `this.$ownerInstance.callMethod()` **只能调逻辑层 vue 选项式里的 `methods`** —— 这条是 `bar-chart.vue` 的 `pick`/`onErr`/`onEnv` 必须写在选项式而不能写进 setup 的原因。
+  平台矩阵：App √（2.5.5+、仅 vue）/ H5 √ / 小程序 x。**小程序端要图得另走一套（canvas 组件或 uCharts），本样板的图表壳不适用于它。**
 
 ---
 
 ## 7. 搬完之后怎么算成功
 
-在新仓库根目录跑两条，**期望值如下**：
+在新仓库根目录跑下面几条，**期望值如下**：
 
 ```
-npm run check:port        → 通过 32 / 失败 0
-npm run check             → 合计：通过 138 / 失败 0 / 待补 1
+npm run check:port        → 通过 37 / 失败 0
+npm run check             → 合计：通过 183 / 失败 0 / 待补 1
 npm run mutate:providers  → 全部变异都被抓到，守卫不是装饰。
+npm run mutate:chart      → 全部变异都被抓到，守卫不是装饰。＋末行「chart.js 已逐字节复原。」
 ```
+
+（v16 现值：check 由 138 → 183 是 `chart.spec.js` 的 45 条；check:port 由 32 → 37。为何 `mutate:chart` 必须看到末行那句而不是自己去跑 `git diff`：它靠改写 `chart.js` 做源码级变异，而 **`git diff` 对未跟踪文件恒为空**，拿它当复原凭据等于没验。）
 
 - 前者守的是**不变量**（纯函数没被污染、锚定还在、归一化还在、断言网还在、环境前提还在）。
 - 后者验的是**逻辑对不对**。
@@ -202,3 +239,7 @@ npm run mutate:providers  → 全部变异都被抓到，守卫不是装饰。
 - 三种下钻路线的取舍（每层给表 > 只给明细前端 group by > 只给汇总回问 Agent）里，
   **只有路线 ① 被实现并验过**。路线 ② 未实现 —— `drill.js` 里没有 `groupBy`，
   只有 `naiveSum` / `weightedRatio` 两个用来演示“率值不可加”的函数；路线 ③ 未做。
+- **图表这一层的证据只到「纯函数对 + 编译分层对」为止**（v16）。
+  `chart.js` 的 45 条断言全绿只能证明 **spec 算得对**，不能证明图上画的就是这个 spec（中间隔着 renderjs 序列化 + ECharts 自己的渲染）。
+  选型本身的代价也要记账：视图层 chunk 实测 `app-renderjs.js` 约 **500KB**（含 echarts+zrender），
+  动画节奏、默认 tooltip、主题全在库手里 —— 这些只能靠 spec 层隔离来保证可逆，不能靠断言保证正确。

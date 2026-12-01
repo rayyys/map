@@ -67,9 +67,11 @@ const REQUIRED = [
 	'src/utils/mdparse.js',
 	'src/utils/drill.js',
 	'src/utils/transform.js',
+	'src/utils/chart.js',
 	'src/utils/__tests__/drill.spec.js',
 	'src/utils/__tests__/bigdoc.spec.js',
 	'src/utils/__tests__/transform.spec.js',
+	'src/utils/__tests__/chart.spec.js',
 	'scripts/check.mjs'
 ]
 for (const f of REQUIRED) {
@@ -98,7 +100,7 @@ const FORBIDDEN = [
 	[/\binnerHTML\b/, 'innerHTML'],
 	[/(^|[^.\w])require\s*\(/, 'require()（与 ESM 混用会在打包端炸）']
 ]
-for (const f of ['src/utils/mdparse.js', 'src/utils/drill.js', 'src/utils/transform.js']) {
+for (const f of ['src/utils/mdparse.js', 'src/utils/drill.js', 'src/utils/transform.js', 'src/utils/chart.js']) {
 	if (!existsSync(rel(...f.split('/')))) continue
 	const code = stripComments(readFileSync(rel(...f.split('/')), 'utf8'))
 	const hits = FORBIDDEN.filter(([re]) => re.test(code)).map(([, d]) => d)
@@ -180,9 +182,9 @@ try {
 
 /* ================= 四、断言网本身在不在 =================
  * 只验「数量够不够」，不重跑具体期望值（那是 npm run check 的活）。
- * 阈值取本仓库现值：transform 15 行（14 通过 + 1 待补）、drill 33、bigdoc 47。
+ * 阈值取本仓库现值：transform 15 行（14 通过 + 1 待补）、drill 33、bigdoc 47、chart 45。
  */
-const SPEC_MIN = { transform: 15, drill: 33, bigdoc: 47 }
+const SPEC_MIN = { transform: 15, drill: 33, bigdoc: 47, chart: 45 }
 for (const [key, min] of Object.entries(SPEC_MIN)) {
 	const p = rel('src/utils/__tests__/' + key + '.spec.js')
 	if (!existsSync(p)) { push('断言网', `${key}.spec.js 可加载`, false, '文件不存在'); continue }
@@ -209,7 +211,7 @@ try {
 	push('环境', 'check 脚本带 --experimental-default-type=module',
 		Object.entries(s).filter(([k]) => k.startsWith('check')).every(([, v]) => v.includes('--experimental-default-type=module')),
 		`现有 check* 脚本：${Object.entries(s).filter(([k]) => k.startsWith('check')).map(([k, v]) => `${k}=${v}`).join(' ; ')}`)
-	for (const need of ['check', 'check:drill', 'check:bigdoc', 'check:providers']) {
+	for (const need of ['check', 'check:drill', 'check:bigdoc', 'check:providers', 'check:chart']) {
 		push('环境', `npm script ${need} 存在`, !!s[need], s[need] || '缺失')
 	}
 } catch (e) {
@@ -224,6 +226,11 @@ try {
 		? `\n[提示] providers.js 仍有 ${todos} 处 throw TODO，属注册表骨架而非成品，搬过去要连着 docs/todo-v3.md 阶段 2 一起看。`
 		: '\n[提示] providers.js 的 URL 拼接已全部实现（v15），但三家参数仍属「文档值」，未经 T2.2 真机逐家跑通前不得当成已验证事实。')
 } catch { /* 新仓库可能没有该文件，不报红 */ }
+if (!existsSync(rel('src', 'components', 'bar-chart', 'bar-chart.vue'))) {
+	console.log('\n[提示] 本仓库没有 src/components/bar-chart/bar-chart.vue（样板房里有）：那是 ECharts 的 renderjs 壳，'
+		+ '是唯一**不受上面纯度约束**的一块（视图层必须有 document），且依赖 npm 包 echarts。'
+		+ '不搬可以，但得知道自己放弃了什么；搬了就先跑一次构建，再用真机点 ⑤ 段的跨层能力探针 —— 探针显示「未回传」说明 renderjs 没执行，此路不通。')
+}
 if (!behaviorRan) console.log('\n[提示] 行为断言未能执行，先确认两个模块能被 Node 以 ESM 方式 import。')
 
 /* ================= 输出 ================= */

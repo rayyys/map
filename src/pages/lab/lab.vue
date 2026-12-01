@@ -92,6 +92,34 @@
 			<text class="tip">列agg：{{ aggText }}</text>
 			<text v-if="drillMsg" class="summary">{{ drillMsg }}</text>
 		</view>
+
+		<view class="sec">
+			<text class="sec-title">⑤ 下钻柱状图（T4.4 / ECharts 壳）</text>
+			<text class="tip">与 ④ 共用同一个 drill 实例：表格与图只是同一份 spec 的两个壳，点柱子 = 点行。数据源同样是本地 mock，零请求。</text>
+			<view class="btns">
+				<view class="btn sm" @click="runChartSpec"><text>spec 断言</text></view>
+				<view class="btn sm" @click="cycleY"><text>换 Y 列</text></view>
+			</view>
+			<view class="metric">
+				<text class="metric-i">第 {{ crumbs.length }} 层</text>
+				<text class="metric-i">{{ foldText }}</text>
+				<text class="metric-i">{{ morphText }}</text>
+				<text class="metric-i">{{ pickText }}</text>
+			</view>
+			<bar-chart :option="chartOption" @pick="onBar" @env="onEnv" />
+			<text v-for="(w, i) in chartSpec.warnings" :key="'w' + i" class="url">⚠ {{ w }}</text>
+			<view v-for="(r, i) in chartResults" :key="'ct' + i" class="row" :class="rowClass(r)">
+				<text class="mark">{{ r.pass === null ? '·' : (r.pass ? '✓' : '✗') }}</text>
+				<view class="row-txt">
+					<text class="row-name">{{ r.name }}</text>
+					<text class="row-detail">{{ r.detail }}</text>
+				</view>
+			</view>
+			<text v-if="chartSummary" class="summary">{{ chartSummary }}</text>
+			<!-- 跨层能力探针：这六行就是 ECharts 能不能用的判据，不要拿文档结论代替它 -->
+			<text class="tip">跨层能力探针（App 上「未回传」即表示 renderjs 没执行，此路不通）：</text>
+			<text v-for="(v, k) in envRows" :key="'e' + k" class="url">{{ k }} = {{ v }}</text>
+		</view>
 	</view>
 </template>
 
@@ -105,9 +133,11 @@ import { ref, computed } from 'vue'
 import { run as runSpecFn } from '@/utils/__tests__/transform.spec.js'
 import { run as runDrillSpecFn } from '@/utils/__tests__/drill.spec.js'
 import { run as runBigSpecFn } from '@/utils/__tests__/bigdoc.spec.js'
+import { run as runChartSpecFn } from '@/utils/__tests__/chart.spec.js'
 import { PROVIDERS, buildSheetItems, openMapPicker } from '@/utils/providers.js'
 import { parse } from '@/utils/mdparse.js'
 import { createDrill, distinctEntities } from '@/utils/drill.js'
+import { buildBar, toEChartsOption, canMorph } from '@/utils/chart.js'
 import { WEEKLY_REPORT_MD } from '@/mock/weekly-report.js'
 
 /** 测试 POI：BD09 坐标，正式链路由后端下发，这里手填一个杭州样本即可 */
@@ -285,7 +315,14 @@ function onRow(row) {
 	// 真实体量下第二列通常是周期（周次）。把它作为上下文传进去：
 	// 只能用于展示，**不参与子层定位**（标题里没有周期信息）—— 这就是大文档暴露出的新坑。
 	const pci = curTable.value.columns.indexOf('周次')
-	const ctx = pci >= 0 && row[pci] ? { period: row[pci] } : null
+	enterLayer(label, pci >= 0 && row[pci] ? { period: row[pci] } : null)
+}
+
+/**
+ * 进层的唯一入口。表格与柱状图共用它 —— 两处各写一遍 enter 逻辑迟早分叉，
+ * 跟「弹层文案与下标同源」是同一条教训（docs/porting-checklist.md 第 5 节第 10 条）。
+ */
+function enterLayer(label, ctx) {
 	const periods = curPeriods.value
 	const r = drill.enter(label, ctx)
 	if (r.ok) {
@@ -305,9 +342,111 @@ function onRow(row) {
 }
 
 function goCrumb(i) {
+	markPrev()
 	drill.popTo(i)
 	drillMsg.value = `回到「${drill.current().section.title}」——数据仍在内存里，零请求`
 	syncDrill()
+}
+
+/* ---------------- ⑤ 柱状图（T4.4 / ECharts 壳）---------------- */
+
+/**
+ * 图与表共用上面那个 drill 实例，所以这里只需要把当前层转成 spec。
+ * 注意 chartSpec 是 computed：curTable 一变就重算，图自动跟面包屑同步。
+ */
+const EMPTY_SPEC = {
+	type: 'bar',
+	bands: [],
+	baseline: 0,
+	ticks: { step: 1, top: 1 },
+	animation: { enabled: false, duration: 0, stagger: 0 },
+	y: { name: '', unit: '', scale: 1 },
+	meta: null,
+	warnings: []
+}
+const yPick = ref(0)
+const yCandidates = computed(() =>
+	curTable.value.agg.filter((a) => a.agg === 'sum' || a.agg === 'avg' || a.agg === 'ratio').map((a) => a.name)
+)
+const chartSpec = computed(() => {
+	const cols = yCandidates.value
+	try {
+		return buildBar(curTable.value, {
+			yCol: cols[Math.min(yPick.value, cols.length - 1)],
+			childOf: (l) => drill.childOf(l)
+		})
+	} catch (e) {
+		// 某层真可能没有可画的列（如附录的纯文本表），崩了会整页白屏，比不画图严重
+		return { ...EMPTY_SPEC, warnings: [e.message] }
+	}
+})
+const chartOption = computed(() => toEChartsOption(chartSpec.value))
+
+/** 上一批柱子的实体身份，用来判「能不能逐柱过渡」。只在用户动作前记录 */
+const prevKeys = ref([])
+function markPrev() {
+	prevKeys.value = chartSpec.value.bands.map((b) => b.key)
+}
+const morphText = computed(() =>
+	canMorph({ type: 'bar', bands: prevKeys.value.map((k) => ({ key: k })) }, chartSpec.value)
+		? '同一批实体 → 允许逐柱过渡'
+		: '实体集变了 → 只能整层推进'
+)
+const foldText = computed(() => {
+	const m = chartSpec.value.meta
+	return m ? `${m.rowCount} 行 → ${m.bandCount} 柱` : '本层无数据'
+})
+const pickText = ref('dataIndex 未触发')
+
+function cycleY() {
+	if (yCandidates.value.length > 1) {
+		markPrev()
+		yPick.value = (yPick.value + 1) % yCandidates.value.length
+	}
+}
+
+/** 点柱子 —— 壳只交回下标，语义全在 spec 里查，与表格点行走同一条 enter 路径 */
+function onBar(i) {
+	const b = chartSpec.value.bands[i]
+	markPrev()
+	pickText.value = `点中「${b ? b.label : '?'}」dataIndex=${i}`
+	if (!b) return
+	enterLayer(b.label, b.periods > 1 ? { period: `${b.periods} 个周次聚合` } : null)
+}
+
+/** 壳回传的跨层能力——这六行就是 ECharts 路线的可行性判据（T2.3 矩阵缺的那一行） */
+const env = ref(null)
+function onEnv(e) {
+	env.value = e
+}
+const envRows = computed(() => {
+	const L = (env.value && env.value.logic) || {}
+	const V = (env.value && env.value.view) || {}
+	const n = (v) => v || '未回传'
+	return {
+		'逻辑层 document': n(L.document),
+		'逻辑层 window': n(L.window),
+		'逻辑层 requestAnimationFrame': n(L.requestAnimationFrame),
+		'视图层 document': n(V.document),
+		'视图层 echarts': n(V.echarts),
+		'视图层 canvas.getContext': n(V.canvas)
+	}
+})
+
+const chartResults = ref([])
+const chartSummary = ref('')
+function runChartSpec() {
+	try {
+		chartResults.value = runChartSpecFn()
+	} catch (e) {
+		chartResults.value = [{ name: '断言集抛出异常', pass: false, detail: e.message }]
+		chartSummary.value = ''
+		return
+	}
+	const pass = chartResults.value.filter((r) => r.pass === true).length
+	const fail = chartResults.value.filter((r) => r.pass === false).length
+	const pending = chartResults.value.filter((r) => r.pass === null).length
+	chartSummary.value = `spec 断言：通过 ${pass} / 失败 ${fail} / 待补 ${pending}`
 }
 </script>
 

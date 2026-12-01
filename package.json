@@ -10,8 +10,10 @@
     "check:drill": "node --experimental-default-type=module scripts/check.mjs drill",
     "check:bigdoc": "node --experimental-default-type=module scripts/check.mjs bigdoc",
     "check:providers": "node --experimental-default-type=module scripts/check.mjs providers",
+    "check:chart": "node --experimental-default-type=module scripts/check.mjs chart",
     "check:port": "node --experimental-default-type=module scripts/check-port.mjs",
     "mutate:providers": "node --experimental-default-type=module scripts/mutate-providers.mjs",
+    "mutate:chart": "node --experimental-default-type=module scripts/mutate-chart.mjs",
     "gen:mockdoc": "node scripts/gen-mock-doc.mjs",
     "dev:h5:ssr": "uni --ssr",
     "dev:mp-alipay": "uni -p mp-alipay",
@@ -61,6 +63,7 @@
     "@dcloudio/uni-mp-weixin": "3.0.0-5030420261029002",
     "@dcloudio/uni-mp-xhs": "3.0.0-5030420261029002",
     "@dcloudio/uni-quickapp-webview": "3.0.0-5030420261029002",
+    "echarts": "^6.1.0",
     "vue": "^3.4.21",
     "vue-i18n": "^9.1.9"
   },
