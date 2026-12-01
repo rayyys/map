@@ -112,7 +112,19 @@
 				而页面内联的 renderjs 块正常执行（document=object）。官方文档那句「目前仅支持内联使用」就这个意思。
 				:prop 会做 JSON 序列化（函数静默丢失，chart.spec.js 有断言钉），:change:prop 把值送到视图层的 rc.apply。
 			-->
-			<view class="chart-dom" id="chart-dom" :prop="chartOption" :change:prop="rc.apply"></view>
+			<!--
+				.wrap 只是为了给 back 按钮一个绝对定位的参照物。
+				按钮必须是 #chart-dom 的**兄弟**，不能塞进 #chart-dom 里面：
+				echarts.init 会接管该容器的内容，放进去的节点会被清掉。
+				按钮留在逻辑层（走 uni 的 @click）而不是由视图层 createElement，
+				是为了不依赖 callMethod —— 那条通路目前仍待真机验证，不该再压功能上去。
+			-->
+			<view class="chart-wrap">
+				<view class="chart-back" :class="{ off: crumbs.length <= 1 }" @click="backLayer">
+					<text class="chart-back-t">‹ {{ backLabel }}</text>
+				</view>
+				<view class="chart-dom" id="chart-dom" :prop="chartOption" :change:prop="rc.apply"></view>
+			</view>
 			<text v-if="chartErr" class="chart-err">{{ chartErr }}</text>
 			<text v-for="(w, i) in chartSpec.warnings" :key="'w' + i" class="url">⚠ {{ w }}</text>
 			<view v-for="(r, i) in chartResults" :key="'ct' + i" class="row" :class="rowClass(r)">
@@ -392,6 +404,23 @@ function goCrumb(i) {
 	markPrev()
 	drill.popTo(i)
 	drillMsg.value = `回到「${drill.current().section.title}」——数据仍在内存里，零请求`
+	syncDrill()
+}
+
+/** back 按钮的字：能退就显示目标层名，退不了就明说，不要做成一个按了没反应的哑按钮 */
+const backLabel = computed(() =>
+	crumbs.value.length > 1 ? crumbs.value[crumbs.value.length - 2] : '已在最上层'
+)
+
+/** 退一层。⑤ 段此前没有任何导航入口，滚回 ④ 点面包屑是唯一出路 */
+function backLayer() {
+	if (crumbs.value.length <= 1) {
+		drillMsg.value = `已经在最上层「${drill.current().section.title}」，没有上一层可回`
+		return
+	}
+	markPrev() // 和 goCrumb / onBar 一样要先留痕，否则 morphText 会拿旧层比新层
+	drill.back()
+	drillMsg.value = `退到「${drill.current().section.title}」——还剩 ${drill.breadcrumb().length} 级，数据仍在内存里，零请求`
 	syncDrill()
 }
 
@@ -685,6 +714,32 @@ export default {
 	background: #fff8e1;
 	padding: 6rpx 10rpx;
 	margin-bottom: 10rpx;
+}
+/* back 按钮的绝对定位参照物。不要把按钮放进 .chart-dom 里，看上面模板注释 */
+.chart-wrap {
+	position: relative;
+}
+/*
+	z-index 在这里能生效，是因为图是 renderjs 在 webview 里插的 DOM，不是原生组件。
+	换成 uni 内置的 <map> / canvas 组件就不是这回事了 —— 原生组件不吃 z-index，
+	将来若把图换成原生路线，这个按钮得跟着改方案。
+	当前 option 无标题，左上角是空白区，不遮挡数据；日后加 title 要重新定位。
+*/
+.chart-back {
+	position: absolute;
+	left: 8rpx;
+	top: 8rpx;
+	z-index: 10;
+	padding: 6rpx 16rpx;
+	border-radius: 8rpx;
+	background: rgba(46, 107, 255, 0.9);
+}
+.chart-back.off {
+	background: rgba(120, 126, 138, 0.7);
+}
+.chart-back-t {
+	font-size: 22rpx;
+	color: #fff;
 }
 /* echarts 必须有显式高度，否则容器高度为 0，init 不报错但画不出来 —— 这会被误判成“echarts 不起作用” */
 .chart-dom {

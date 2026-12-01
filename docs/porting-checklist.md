@@ -207,6 +207,9 @@
   `app-service.js`（模板编译结果）保留中文原文，而 `app-renderjs.js` 经 terser 输出为 **大写**转义（`已执行` 变成 `\u5DF2\u6267\u884C`）。
   直接数中文会得到 0 次，看起来像“代码没打进去”。稳妥做法：**验证分层时用 ASCII 标识符（`chart-dom` / `onChartPick` / `zrender` / `setOption`）**，
   非要数中文就用 `(?i)\\uXXXX` 转义形式。本仓库靠这条才确认两个 renderjs 块真的进了视图层。
+- **页面样式根本不在 `app-service.js` 里**（v20 实测）。App 端 scoped 样式单独出 `dist/build/app/pages/<页>/<页>.css`，
+  H5 出 `assets/<页>-<hash>.css`。只 grep js 时 class 名计数会远低于「模板 + 样式」之和，又是一个误判成“样式没打进去”的坑。
+  要证样式就直接读那个 css —— 顺便还能验 rpx → rem 换算（`420rpx` → `13.125rem`）和 scoped hash 有没有注上。
 - **renderjs 的五条硬约束（来自官方文档或真机实测，不是推断）**：
   ① **vue3 项目不支持 `<script setup>` 写法** —— 所以 `lab.vue` 里的 renderjs 块用选项式 `export default`，而页面主体仍是 `script setup`；
   ② 官方**不建议在 renderjs 里直接 import 大型类库**，推荐动态创建 `script` 注入 —— 本仓库先走 import（vite 打进视图层 chunk，实测 `setOption` 14 次全在 renderjs 侧），真机若报体积超标/`echarts` 未定义就改注入 `static/echarts.min.js`；
