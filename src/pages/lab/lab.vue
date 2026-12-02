@@ -129,7 +129,39 @@
 				<view class="chart-back" :class="{ off: crumbs.length <= 1 }" @click="backLayer">
 					<text class="chart-back-t">‹ {{ backLabel }}</text>
 				</view>
-				<view class="chart-dom" id="chart-dom" :prop="chartOption" :change:prop="rc.apply"></view>
+				<!-- 壳开关（v26）：两个壳读同一份 chartSpec，切过去柱高/标签/点击落点必须一模一样 -->
+				<view class="chart-shell" @click="switchShell">
+					<text class="chart-shell-t">{{ shellText }} ｜点击换壳</text>
+				</view>
+				<!-- v-show 而不是 v-if：#chart-dom 一旦被销毁，echarts 实例就挂在移除节点上，
+				     切回来时 getInstanceByDom 拿不到它，而 renderjs 不支持卸载钩子（见下方 679 行那条） -->
+				<view v-show="chartShell === 'ec'" class="chart-dom" id="chart-dom" :prop="chartOption" :change:prop="rc.apply"></view>
+				<!--
+					DOM 壳：零跨层、零视图层依赖。柱高直接吃 toDomBars 算好的百分比 ——
+					这里不做任何数学，数学全在 chart.js 里（这样两条壳才能共用第十六组那些断言）。
+					点击走 uni 的 @click 直接进 onBar，不经过 callMethod 那条尚未真机验证的通路。
+				-->
+				<view v-if="chartShell === 'dom'" class="bars-wrap">
+					<view class="bars-plot">
+						<view v-for="(g, gi) in domBars.grid" :key="'bg' + gi" class="bars-gl" :style="{ bottom: g.pct + '%' }">
+							<text class="bars-gt">{{ g.label }}</text>
+						</view>
+						<view class="bars-base" :style="{ bottom: domBars.baselinePct + '%' }"></view>
+						<view class="bars-row">
+							<view v-for="(b, bi) in domBars.bars" :key="b.key" class="bars-col" @click="onBar({ i: bi, key: b.key })">
+								<view class="bars-bar" :class="{ dim: !b.drillable }" :style="{ bottom: b.bottom + '%', height: b.heightPct + '%' }"></view>
+							</view>
+						</view>
+					</view>
+					<view class="bars-labs">
+						<view v-for="(b, bi) in domBars.bars" :key="'bl' + b.key" class="bars-cell" @click="onBar({ i: bi, key: b.key })">
+							<text class="bars-lb" :style="{ transform: 'rotate(' + domBars.rotate + 'deg)' }">{{ b.label }}</text>
+							<!-- DOM 壳没有 tooltip，值就常驻标在标签下面（14.0 对照表里记的它那一项短板） -->
+							<text class="bars-vb">{{ b.text }}</text>
+						</view>
+					</view>
+					<text v-if="!domBars.bars.length" class="bars-nil">本层无可画数值</text>
+				</view>
 			</view>
 			<!--
 				错误回显故意开两份，因为它们能分开两件不同的事：
@@ -209,7 +241,7 @@ import { run as runChartSpecFn } from '@/utils/__tests__/chart.spec.js'
 import { PROVIDERS, buildSheetItems, openMapPicker } from '@/utils/providers.js'
 import { parse } from '@/utils/mdparse.js'
 import { createDrill, distinctEntities } from '@/utils/drill.js'
-import { buildBar, toEChartsOption, morphState, pickBand, EMPTY_SPEC } from '@/utils/chart.js'
+import { buildBar, toEChartsOption, toDomBars, morphState, pickBand, EMPTY_SPEC } from '@/utils/chart.js'
 import { WEEKLY_REPORT_MD } from '@/mock/weekly-report.js'
 
 /** 测试 POI：BD09 坐标，正式链路由后端下发，这里手填一个杭州样本即可 */
@@ -451,6 +483,11 @@ function backLayer() {
  * 因为页面里那份少了 x/axisMin，而投影层现在依赖它们（v21）。
  */
 const yPick = ref(0)
+// ⚠ 两个声明不能往后挪到「壳开关」那一节里去：chartOption 在引用它们，
+// 而本页已踩过一次「ref 声明位置靠后、被上面同步求值的 computed 撞 TDZ」（见 244 行那条）。
+// 把风险消除在结构上而不是依赖「computed 是惰性的」这个推理。
+const chartShell = ref('ec')
+const EMPTY_EC_OPTION = { series: [{ type: 'bar', name: '', data: [] }], xAxis: { type: 'category', data: [] }, yAxis: { type: 'value' } }
 const yCandidates = computed(() =>
 	curTable.value.agg.filter((a) => a.agg === 'sum' || a.agg === 'avg' || a.agg === 'ratio').map((a) => a.name)
 )
@@ -467,6 +504,10 @@ const chartSpec = computed(() => {
 	}
 })
 const chartOption = computed(() => {
+	// DOM 壳模式下直接给空 option。不是性能优化，是**避开一个真实坑**：
+	// 下面用 v-show 隐容器（display:none），此时容器宽高为 0，还往里 setOption 会得到一个 0 尺寸 canvas，
+	// 切回 echarts 时就要多依赖一次「ResizeObserver 能不能把尺寸补回来」（那条链只有静态截图证据）。
+	if (chartShell.value === 'dom') return EMPTY_EC_OPTION
 	// 这一层必须自己兜住。chartSpec 的 try/catch 只防了 buildBar 抛错，
 	// 而投影函数在**另一个 computed** 里裸调 —— 投影层一抛就是渲染期异常、整页白屏。
 	// （v21 自检实测到空表正好走这条路）
@@ -474,8 +515,36 @@ const chartOption = computed(() => {
 		return toEChartsOption(chartSpec.value)
 	} catch (e) {
 		// 兜底得是 apply() 认得的结构：它判的是 option.series 存在，给空对象只会换来一句「option 为空」
-		return { series: [{ type: 'bar', name: '', data: [] }], xAxis: { type: 'category', data: [] }, yAxis: { type: 'value' } }
+		return EMPTY_EC_OPTION
 	}
+})
+
+/*
+ * ---------------- 壳开关（v26，T4.5）----------------
+ * 为什么现在写它：learn-chart.md 3.2 那句「选型可逆」从 v16 起只是设计意图 —— 备用壳一行也没写过。
+ * v25 定了「只做柱状图、折线不做」，DOM 壳唯一致命短板（`<view>` 画不了折线）不存在了。
+ * 两个壳读**同一份 chartSpec**，数据层完全共享：切壳时图上的柱高、标签、点击落点都必须一致，
+ * 否则就是壳在撒谎（chart.spec.js 第十六组有跨壳交叉断言钉这件事）。
+ * ⚠ 这是 demo 页的 A/B 对照开关，不是交付功能；定案后只留一个壳。
+ */
+const domBars = computed(() => {
+	// 与 chartOption 对称：投影必须自己兜住，DOM 壳在逻辑层直接参与渲染，一抛就是白屏
+	try {
+		return toDomBars(chartSpec.value)
+	} catch (e) {
+		return { type: 'dom-bar', baselinePct: 0, rotate: 0, y: { name: '', unit: '' }, bars: [], grid: [], meta: null, warnings: [e.message] }
+	}
+})
+function switchShell() {
+	markPrev()
+	chartShell.value = chartShell.value === 'ec' ? 'dom' : 'ec'
+}
+/** 对照用的真数字，不拿文档里的估算值充数（节点数是 DOM 壳的主要代价） */
+const shellText = computed(() => {
+	const n = domBars.value.bars.length
+	return chartShell.value === 'ec'
+		? `echarts 壳：3 个 script 块 + 跨层序列化 + 视图层产物约 502KB`
+		: `DOM 壳：1 个 script 块，${n} 柱 ≈ ${n * 5 + domBars.value.grid.length + 4} 个节点`
 })
 
 /** 上一批柱子的实体身份，用来判「能不能逐柱过渡」。只在用户动作前记录 */
@@ -848,6 +917,106 @@ export default {
 	margin-bottom: 12rpx;
 	font-size: 20rpx;
 	color: #b45309;
+}
+/* ---------------- DOM 壳样式（v26，T4.5 的 A/B 对照）---------------- */
+/*
+	总高与 .chart-dom 对齐（300 + 108 ≈ 420rpx）：两个壳换着看时图区不能跳，
+	否则「切壳后长得不一样」会被误读成数据不一致，而不是布局差异。
+	DOM 壳的轴标签是**浮在网格线左端**的，不像 echarts 在左侧留一列轴 ——
+	这是自绘换来的边距，也是对眼核对两个壳时唯一需要记住的位置差。
+*/
+.chart-shell {
+	align-self: flex-start;
+	margin-bottom: 8rpx;
+	padding: 4rpx 12rpx;
+	border-radius: 8rpx;
+	background: rgba(120, 126, 138, 0.16);
+}
+.chart-shell-t {
+	font-size: 18rpx;
+	color: #475569;
+}
+.bars-wrap {
+	width: 100%;
+	margin-bottom: 12rpx;
+}
+.bars-plot {
+	position: relative;
+	height: 300rpx;
+	border-left: 1rpx solid #e2e8f0;
+}
+.bars-gl {
+	position: absolute;
+	left: 0;
+	right: 0;
+	border-top: 1rpx dashed #eef2f7;
+}
+.bars-gt {
+	position: absolute;
+	left: 0;
+	top: -18rpx;
+	font-size: 16rpx;
+	color: #94a3b8;
+}
+.bars-base {
+	position: absolute;
+	left: 0;
+	right: 0;
+	border-top: 1rpx solid #cbd5e1;
+}
+.bars-row {
+	position: absolute;
+	left: 0;
+	right: 0;
+	top: 0;
+	bottom: 0;
+	display: flex;
+	flex-direction: row;
+	align-items: stretch;
+}
+.bars-col {
+	flex: 1;
+	position: relative;
+}
+.bars-bar {
+	position: absolute;
+	left: 22%;
+	width: 56%;
+	background: #2e6bff;
+	border-radius: 4rpx 4rpx 0 0;
+}
+.bars-bar.dim {
+	opacity: 0.55;
+}
+.bars-labs {
+	display: flex;
+	flex-direction: row;
+	align-items: flex-start;
+	height: 108rpx;
+}
+.bars-cell {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	overflow: hidden;
+}
+.bars-lb {
+	font-size: 18rpx;
+	color: #475569;
+	white-space: nowrap;
+	transform-origin: center top;
+}
+.bars-vb {
+	margin-top: 2rpx;
+	font-size: 16rpx;
+	color: #2e6bff;
+	white-space: nowrap;
+}
+.bars-nil {
+	display: block;
+	font-size: 20rpx;
+	color: #94a3b8;
 }
 .chart-err {
 	display: block;

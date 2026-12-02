@@ -98,7 +98,25 @@ const MUTATIONS = {
 	// 守卫：负号不能被 Math.abs 吃掉
 	text_lost_sign: [[/\(v < 0 \? '-' : ''\) \+ s/, "'' + s"]],
 	// 守卫：单位得在显示文本里（否则 tooltip 又回到 96.17 这种无量纲数字）
-	text_no_unit: [[/\+ s \+ \(unit \|\| ''\)/, '+ s']]
+	text_no_unit: [[/\+ s \+ \(unit \|\| ''\)/, '+ s']],
+
+	// ---- 以下为 v26 第二个壳（DOM 壳）对应的变异 ----
+	// 守卫：span<=0 的退化闸。去掉后 NaN 进 style 是静默错（浏览器无视它，柱子全部塌掉且不报错）
+	dom_span_guard_off: [[/const usable = bands\.length > 0 && span > 0/, 'const usable = bands.length > 0']],
+	// 守卫：DOM 壳里的轴下限不能当 0（v21 那条同构错在第二个壳上的版本）
+	dom_axis_min_dropped: [
+		[/const pct = \(v\) => Math\.min\(100, Math\.max\(0, \(\(v - axisMin\) \/ span\) \* 100\)\)/, 'const pct = (v) => Math.min(100, Math.max(0, (v / span) * 100))']
+	],
+	// 守卫：负柱要从基线向下长，不能全部从基线向上
+	dom_neg_bar_flipped: [[/bottom: v == null \|\| v >= 0 \? baselinePct : p,/, 'bottom: baselinePct,']],
+	// 守卫：★ 跳标签阈值两个壳必须同判据（改完 DOM 壳仍是“自洽”的，只有交叉比对能抬出来）
+	dom_rotate_threshold_split: [[/rotate: bars\.length > 6 \? 30 : 0,/, 'rotate: bars.length > 12 ? 30 : 0,']],
+	// 守卫：第二个壳也不得凭列名给单位加 %（v24 那个静默错的 DOM 版本）
+	dom_unit_hardcoded: [[/text: fmtValue\(v, unit\),/, "text: fmtValue(v, '%'),"]],
+	// 守卫：柱高比例必须等于数值比例，换壳不能改变视觉上的倍数关系
+	dom_height_doubled: [[/heightPct: v == null \? 0 : Math\.abs\(p - baselinePct\)/, 'heightPct: v == null ? 0 : Math.abs(p - baselinePct) * 2']],
+	// 守卫：网格线要铺到 top，浮点边界少了容差就会丢最后一条（轴顶端没线）
+	dom_grid_last_tick_lost: [[/v <= top \+ Math\.abs\(span\) \* 1e-9/, 'v < top']]
 }
 
 const restore = () => writeFileSync(TARGET, ORIGIN, 'utf8')

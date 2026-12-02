@@ -376,6 +376,81 @@ export function toEChartsOption(spec) {
 }
 
 /**
+ * spec → DOM 布局数据（**第二个壳**的投影，v26）。
+ *
+ * 为什么要写它：`learn-chart.md` 3.2 那句「选型可逆、退回 DOM 只需重写壳」自 v16 起就是**设计意图而不是证据**
+ * —— 那个备用壳一行也没写过。用户 v25 定了「只做柱状图、折线不做」，DOM 壳的致命短板（`<view>` 画不了折线）
+ * 就不存在了，所以这一版把它写成真代码，让「可逆」变成可对照、可断言的东西。
+ *
+ * 与 `toEChartsOption` 同构的三条约束：
+ * 1. **不碰 DOM、不依赖 uni、不 import echarts** ⇒ 能在 Node 里断言；
+ * 2. **输出 JSON-safe** ⇒ 逻辑层写的函数到这里必须没有（DOM 壳其实不需要函数，这条是防串味）；
+ * 3. **自己兜住残缺 spec** ⇒ 它同样在 computed 里跑，抛异常等于整页白屏（见 v21 那条）。
+ *
+ * ★ 柱高不做任何新判断，只把 spec 里已算好的 `axisMin` / `ticks.top` / `bands[].value` 换算成百分比。
+ *   所以它和 echarts 壳**必须给出同一个比例** —— 那条交叉断言（第十六组）才是这层设计的真正验收。
+ *
+ * @returns {{type:string, baselinePct:number, rotate:number, y:object, bars:Array, grid:Array, meta:*, warnings:Array}}
+ */
+export function toDomBars(spec) {
+	const bands = (spec && spec.bands) || []
+	const ticks = (spec && spec.ticks) || { step: 1, top: 1 }
+	const y = (spec && spec.y) || {}
+	const unit = y.unit || ''
+	const axisMin = spec && spec.axisMin != null ? spec.axisMin : 0
+	const top = ticks.top
+	const span = top - axisMin
+	/**
+	 * ★ 退化闸。`span <= 0` 时除下去会得到 `Infinity`/`NaN`，而 **NaN 进 `style` 是静默错**：
+	 * 浏览器直接无视那条声明，柱子全部塌成 0 高，不报错也不崩。DOM 壳比 echarts 壳更容易踩到这个，
+	 * 因为 echarts 拿到 NaN 至少会在控制台叫一声。空 spec 与「全零列」都走这条路。
+	 */
+	const usable = bands.length > 0 && span > 0
+	// 相对基线的百分比位置，统一 clamp 到 [0,100] —— 越界说明 spec 自己被改坏了
+	const pct = (v) => Math.min(100, Math.max(0, ((v - axisMin) / span) * 100))
+	const baselinePct = usable ? pct(0) : 0
+	const bars = []
+	if (usable) {
+		for (const b of bands) {
+			const v = b.value == null ? null : b.value
+			// null 给一根 0 高柱但保留 label 与 key：点它要能被 pickBand 认出并如实报「取不到数值」，
+			// 直接不渲染会让它从图上消失，而「消失」在移动端读起来像「这一项是 0」
+			const p = v == null ? baselinePct : pct(v)
+			bars.push({
+				key: b.key,
+				label: b.label,
+				value: v,
+				text: fmtValue(v, unit),
+				drillable: b.drillable,
+				// 正向柱从基线向上长，负向柱从基线向下长 —— 与 echarts 壳读同一份 axisMin/baseline
+				bottom: v == null || v >= 0 ? baselinePct : p,
+				heightPct: v == null ? 0 : Math.abs(p - baselinePct)
+			})
+		}
+	}
+	// 网格线：把刻度也交出来，两个壳才能对眼核对（同一 step/top/axisMin 必须给同一组位置）
+	const grid = []
+	if (usable && ticks.step > 0) {
+		// 上限 200 道：正常 niceTicks 只给 4~10 道，这里是防外部传进来的 spec 把 step 改成极小值后卡死渲染层
+		for (let v = axisMin, n = 0; v <= top + Math.abs(span) * 1e-9 && n < 200; v += ticks.step, n++) {
+			grid.push({ pct: pct(v), label: fmtValue(v, unit) })
+		}
+	}
+	return {
+		type: 'dom-bar',
+		baselinePct,
+		// 与 toEChartsOption 的 `rotate: labels.length > 6 ? 30 : 0` **同一判据**，
+		// 有交叉断言盯着 —— 两处不一致就会出现「echarts 里标签斜排不重叠、DOM 壳里糊成一片」
+		rotate: bars.length > 6 ? 30 : 0,
+		y: { name: y.name || '', unit },
+		bars,
+		grid,
+		meta: (spec && spec.meta) || null,
+		warnings: (spec && spec.warnings) || []
+	}
+}
+
+/**
  * 允许逐柱过渡吗 —— 只有**同一批实体且同序**才允许。
  * 注意它描述的是「数据层有没有 morph 资格」，不是「echarts 一定会补间」：
  * 壳当前走 notMerge=true 整图替换，所以这句话在动画层面仍待真机确认。

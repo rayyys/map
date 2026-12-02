@@ -16,6 +16,7 @@ import { createDrill, distinctEntities } from '../drill.js'
 import {
 	buildBar,
 	toEChartsOption,
+	toDomBars,
 	canMorph,
 	morphState,
 	pickBand,
@@ -506,6 +507,100 @@ export function run() {
 		'真实周报「客单价」列落在元的量级（<1000），不是被放大 100 倍的百分数',
 		sBigPrice.y.unit === '' && sBigPrice.bands.every((b) => b.value === null || Math.abs(b.value) < 1000),
 		sBigPrice.bands.slice(0, 3).map((b) => `${b.key}=${b.value}`).join(' ')
+	)
+
+	// ---------- 十六、第二个壳：DOM 投影必须与 echarts 壳说同一件事（v26）----------
+	/*
+	 * v16 起「选型可逆」只是设计意图 —— DOM 壳一行也没写过（见 learn-chart.md 3.2 与 14.0）。
+	 * v25 用户定了「只做柱状图」，DOM 壳唯一致命短板（`<view>` 画不了折线）不存在了，这组把它落成代码。
+	 * ★ 判据重心放在**跨壳一致性**而不是绝对值：两个壳各自独立读同一份 spec，只要有一处
+	 *   口径不同（基线、单位、跳标签阈值）就红 —— 与第一组拿 drill.distinctEntities 交叉比
+	 *   bands.length 是同一种做法。单壳自洽的断言只能证「它自洽」，不能证「两个壳同口径」。
+	 */
+	const dSum = toDomBars(sSum)
+	const domRoundTrip = JSON.stringify(JSON.parse(JSON.stringify(dSum))) === JSON.stringify(dSum)
+	ok('DOM 壳输出 JSON-safe（往返不增删字段；函数进来会被静默丢，这条防串味）', domRoundTrip, Object.keys(dSum).join(','))
+	eq('bars 与 bands 同长同序 —— 壳里 @click 直接拿下标才安全', dSum.bars.map((b) => b.key).join(','), sSum.bands.map((b) => b.key).join(','))
+	push(
+		'★ 跨壳：DOM 的柱序必须等于 echarts 的 xAxis.data（两个壳共用同一个下标语义）',
+		dSum.bars.map((b) => b.label).join('|') === oSum.xAxis.data.join('|'),
+		JSON.stringify({ dom: dSum.bars.map((b) => b.label), ec: oSum.xAxis.data })
+	)
+	ok(
+		'★ 跨壳：heightPct 与 echarts 柱值对同一个 span 成比例（heightPct = |v| / (top - axisMin) * 100）',
+		dSum.bars.every((b, i) => {
+			const v = oSum.series[0].data[i].value
+			const span = sSum.ticks.top - sSum.axisMin
+			return Math.abs(b.heightPct - (Math.abs(v) / span) * 100) < 1e-6
+		}),
+		JSON.stringify({ pct: dSum.bars.map((b) => b.heightPct), val: oSum.series[0].data.map((d) => d.value), top: sSum.ticks.top })
+	)
+	ok(
+		'★ 两根柱的高度比 == 数值比（换壳不能改变视觉比例，那是最隐蔽的谎）',
+		Math.abs(dSum.bars[0].heightPct * Math.abs(oSum.series[0].data[1].value) - dSum.bars[1].heightPct * Math.abs(oSum.series[0].data[0].value)) < 1e-6,
+		`dom=${dSum.bars.map((b) => b.heightPct.toFixed(2))} ec=${oSum.series[0].data.map((d) => d.value)}`
+	)
+	// 含负值那一半：基线必须离开底边，否则「轴含 0」在 DOM 壳里又会被读成「下限是 0」（v21 同构错）
+	const dNeg = toDomBars(sNeg)
+	ok(
+		'★ 含负值时基线不在 0%，且负柱从基线向下长（bottom + height 必须回到基线）',
+		dNeg.baselinePct > 0 &&
+			dNeg.bars.some((b) => b.value < 0 && b.bottom < dNeg.baselinePct && Math.abs(b.bottom + b.heightPct - dNeg.baselinePct) < 1e-6),
+		JSON.stringify({ base: dNeg.baselinePct, bars: dNeg.bars.map((b) => [b.value, b.bottom, b.heightPct]) })
+	)
+	const dRate = toDomBars(sRatio)
+	const oRateDom = toEChartsOption(sRatio)
+	ok(
+		'★ 跨壳 text 同口径：% 列的显示文本逐柱与 echarts 壳一致（留几位属于协议层，不得各壳一套）',
+		dRate.bars.every((b, i) => b.text === oRateDom.series[0].data[i].text),
+		JSON.stringify({ dom: dRate.bars.map((b) => b.text), ec: oRateDom.series[0].data.map((d) => d.text) })
+	)
+	const dPlain = toDomBars(sPlain)
+	ok(
+		'v24 那条静默错在第二个壳上同样不得重现：只因列名判 ratio 的列不能拿到 %',
+		dPlain.y.unit === '' && dPlain.bars.every((b) => !/%/.test(b.text)),
+		JSON.stringify({ unit: dPlain.y.unit, texts: dPlain.bars.map((b) => b.text) })
+	)
+	const dBig = toDomBars(buildBar(bigTable))
+	push(
+		'★ 跳标签阈值两处必须同判据（不一致会「一边斜排不重叠、一边糊成一片」）',
+		dBig.rotate === toEChartsOption(buildBar(bigTable)).xAxis.axisLabel.rotate,
+		`dom=${dBig.rotate} ec=${toEChartsOption(buildBar(bigTable)).xAxis.axisLabel.rotate} 柱数=${dBig.bars.length}`
+	)
+	let domThrow = null
+	let dEmpty = null
+	try {
+		dEmpty = toDomBars(EMPTY_SPEC)
+	} catch (e) {
+		domThrow = e.message
+	}
+	ok(
+		'EMPTY_SPEC 不抛错（v21 那条同构风险：投影在 computed 里裸调，一抛就是白屏）',
+		domThrow === null && !!dEmpty && dEmpty.bars.length === 0 && dEmpty.grid.length === 0,
+		domThrow || JSON.stringify(dEmpty && { bars: dEmpty.bars.length, grid: dEmpty.grid.length })
+	)
+	const dBroken = toDomBars({ type: 'bar', bands: [{ key: 'a', label: 'a', value: 5 }], ticks: { step: 1, top: 0 }, axisMin: 0, y: {} })
+	ok(
+		'★ span<=0 的畸形 spec 不得产出 NaN（NaN 进 style 是静默错：柱子全部塌成 0 高且不报错）',
+		dBroken.bars.length === 0 && Number.isFinite(dBroken.baselinePct) && dBroken.grid.every((g) => Number.isFinite(g.pct)),
+		JSON.stringify(dBroken)
+	)
+	const dNoval = toDomBars(sNoval)
+	ok(
+		'取不到值的柱子保留在 bars 里但 0 高、text 是 —（不能让它从图上消失，“消失”读起来像 0）',
+		dNoval.bars.length === sNoval.bands.length && dNoval.bars.every((b) => b.heightPct === 0 && b.text === '—'),
+		JSON.stringify(dNoval.bars)
+	)
+	ok(
+		'grid 从 axisMin 铺到 top：首条在 0%、末条在 100%，条数不会失控（niceTicks 约 4~10 道）',
+		dSum.grid.length >= 2 && dSum.grid.length <= 20 &&
+			Math.abs(dSum.grid[0].pct) < 1e-6 && Math.abs(dSum.grid[dSum.grid.length - 1].pct - 100) < 1e-6,
+		JSON.stringify(dSum.grid)
+	)
+	ok(
+		'真实周报走 DOM 壳：柱数与 echarts 壳一致，且没有任何一根高度越界',
+		dBig.bars.length === buildBar(bigTable).bands.length && dBig.bars.every((b) => b.heightPct >= 0 && b.heightPct <= 100),
+		`dom=${dBig.bars.length} 最高=${Math.max(...dBig.bars.map((b) => b.heightPct))}`
 	)
 
 	return out

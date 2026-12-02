@@ -16,6 +16,7 @@
 1. **逻辑层零 DOM、零 `uni.*`、零网络**。`mdparse.js` / `drill.js` / `transform.js` / `chart.js` 全部是纯函数，输入字符串输出普通对象。破这个口会**同时**毁掉 App 端（逻辑层是 jscore，没有 `document`）和将来的网页移植。
    ⚠ **适用边界（v16 补、v19 改位置）**：这条只约束 `src/utils/*`。`src/pages/lab/lab.vue` 里的 `<script module="rc" lang="renderjs">` 块是**唯一被允许碰 `document` 的地方**，因为它跑在视图层（App-vue 是 webview，有真 DOM）。把这条误读成“全项目不得出现 document”会得出“ECharts 用不了”的错误结论；反过来，拿 renderjs 当口子往逻辑层写 DOM 代码同样是破口。
       ❗ **v19 真机实测补充**：这个块**只能内联在页面里**。写成 `.vue` 组件（本仓库旧件 `bar-chart.vue`，已删）它会被编译器静默忽略、根本不执行 —— 不报错、不崩，就是图空白。
+   ℹ **v26 补一句，因为这里容易误读出新结论**：第二个壳（DOM 自绘）**没有给逻辑层开 DOM 口子**。`toDomBars` 仍旧返回普通对象（只有百分比、字符串、布尔），不出现 `document` / `style` 对象；碰布局的是模板里的 `:style`，那是 Vue 的活，跟第 1 条无关。别因为「DOM 壳不跨层」就推导出「那它可以直接算样式了」—— 一算样式，Node 直跑的断言网就摸不到它了。
 2. **可下钻的数据必须来自自己解析出的 `{columns, rows}`，不能来自渲染后的 HTML**。小程序与 App 端 `rich-text` 内部的节点**绑不了点击**（它不是组件树），`v-html` 又毁跨端。这是下钻能不能做的根前提，不是性能问题。
 3. **带 `Map` 或循环引用的对象不要交给 `reactive`**。Proxy 包裹后方法会丢 `this` 绑定。lab 页的做法是：drill 实例存普通变量，只把要渲染的 `table` / `breadcrumb` 拷进 `ref`。
 
@@ -30,7 +31,7 @@
 | `src/utils/transform.js` | 197 | `bd09ToGcj02` / `gcj02ToBd09` / `wgs84ToGcj02` / `gcj02ToWgs84` / `convert` / `outOfChina` + 6 个常量 | 零依赖，可单独搬 |
 | `src/utils/mdparse.js` | 237 | `parse` / `splitRow` / `isDivider` / `parseAligns` / `toNumber` / `inferAgg` | 零依赖 |
 | `src/utils/drill.js` | 213 | `createDrill` / `buildIndex` / `normLabel` / `childOf` / `enter` / `popTo` / `distinctEntities` / `drillableCount` / `naiveSum` / `weightedRatio` | `import { toNumber } from './mdparse.js'`（相对路径，同目录） |
-| `src/utils/chart.js` | 430 | `buildBar` / `toEChartsOption` / `canMorph` / `morphState` / `pickBand` / `EMPTY_SPEC` / `fmtValue` / `overlapRatio` / `entityKey` / `pickColumns` / `niceTicks` / `periodColIndex` / `MAX_ANIM_BANDS` | `mdparse.js` + `drill.js`（相对路径）。**它不 import echarts**，所以选型可逆、断言网能在 Node 直跑；`toEChartsOption` 的输出必须 JSON-safe。`EMPTY_SPEC` / `pickBand` / `morphState` / `fmtValue` 是 v21 自检新增的导出口，缺一个就说明搬漏了（`check:port` 有专条盯它） |
+| `src/utils/chart.js` | 505 | `buildBar` / `toEChartsOption` / `toDomBars` / `canMorph` / `morphState` / `pickBand` / `EMPTY_SPEC` / `fmtValue` / `overlapRatio` / `entityKey` / `pickColumns` / `niceTicks` / `periodColIndex` / `MAX_ANIM_BANDS` | `mdparse.js` + `drill.js`（相对路径）。**它不 import echarts**，所以选型可逆、断言网能在 Node 直跑；`toEChartsOption` 的输出必须 JSON-safe。`EMPTY_SPEC` / `pickBand` / `morphState` / `fmtValue` 是 v21 自检新增的导出口，缺一个就说明搬漏了（`check:port` 有专条盯它）；`toDomBars` 是 v26 新增的**第二个壳**的投影，它的存在让「选型可逆」从设计意图变成证据 —— 加它的时候 `spec` 一行未改 |
 | `src/utils/providers.js` | 429 | `PROVIDERS` / `MODE_MAP` / `MODE_LABEL` / `CANONICAL_COORD` / `WEB_ITEM_LABEL` / `toProviderCoord` / `findProvider` / `resolveMode` / `buildSheetItems` / `buildSheetIds` / `openMapPicker` | `transform.js` + `constants.js`（都是相对路径）；**`direction/marker/webFallback` 可直接搬，`openMapPicker` 里的 URL 参数属文档值未经真机验证** |
 | `src/utils/constants.js` | 13 | `URI_SRC` | 必须与 `providers.js` 同批搬：它的存在就是为了 `providers.js` 能避开 `@/` 别名（见第 6 节） |
 | `src/utils/__tests__/providers.spec.js` | 198 | `run() → 44 条` | `providers.js` + `transform.js`；**零 uni / 零 DOM，可在 Node 直跑** |
@@ -38,13 +39,13 @@
 | `src/utils/__tests__/transform.spec.js` | 142 | `run() → 15 条`（14 通过 + 1 待补） | 待补那条等 T1.2 的外部真值 |
 | `src/utils/__tests__/drill.spec.js` | 173 | `run() → 33 条` | `src/mock/drillDoc.js`（88 行：`DEMO_DOC` 52 行三层样例 + `EDGE_DOC` 边界样例） |
 | `src/utils/__tests__/bigdoc.spec.js` | 367 | `run() → 54 条` | `src/mock/weekly-report.{md,js}`。第十二组（6 条）是 v23 补的**夹具质量闸** —— 断的不是前端行为而是 mock 本身离散度，改生成器任何数值公式都要回来重跑它 |
-| `src/utils/__tests__/chart.spec.js` | 512 | `run() → 97 条` | `chart.js` + `src/mock/weekly-report.md`（夹具走 `parse()` 现算，不手填 agg）。十四节是 v21 自检补的 43 条，十五节是 v24 补的 9 条（率值 ≠ 百分数） |
-| `scripts/mutate-chart.mjs` | 165 | `npm run mutate:chart`，24 个变异逐个验守卫 | 与 `chart.spec.js` 同批。**它改的是源文件**（ESM 导出绑定只读，运行时改属性会抛 TypeError），脚本**自己**在末尾逐字节比对原内容并在不一致时退 1 —— 别拿 `git diff` 当复原证据（未跟踪的新文件对它恒为空） |
+| `src/utils/__tests__/chart.spec.js` | 607 | `run() → 111 条` | `chart.js` + `src/mock/weekly-report.md`（夹具走 `parse()` 现算，不手填 agg）。十四节是 v21 自检补的 43 条，十五节是 v24 补的 9 条（率值 ≠ 百分数），十六节是 v26 补的 14 条（DOM 壳，重心是**跨壳交叉一致性**，见第 5 节第 20 条） |
+| `scripts/mutate-chart.mjs` | 183 | `npm run mutate:chart`，31 个变异逐个验守卫 | 与 `chart.spec.js` 同批。**它改的是源文件**（ESM 导出绑定只读，运行时改属性会抛 TypeError），脚本**自己**在末尾逐字节比对原内容并在不一致时退 1 —— 别拿 `git diff` 当复原证据（未跟踪的新文件对它恒为空） |
 | `scripts/mutate-data.mjs` | 145 | `npm run mutate:data`，5 个变异逐个验离散度守卫 | 与 `gen-mock-doc.mjs` + `bigdoc.spec.js` 第十二组同批。**它改的是生成器并且必须重跑生成**（断言读的是产物 `weekly-report.js`，不是生成器源码），所以 try/finally 里要复原三个文件：生成器 + md + js，末尾逐字节比对 —— 顺带它也是「生成器确定性」的证据：跑完一圈产物应当与开工前完全一致 |
-| `src/pages/lab/lab.vue` 里的两个块 | — | 页面内联 `<script module="rc" lang="renderjs">` + 选项式桥接 `<script>` | **图表壳本体（v19）**，也是本清单里唯一有 npm 依赖的一件（要 `npm i echarts`）。它不受第 0 节第 1 条约束，但**必须内联在页面里，不能做成组件**（v19 真机实测：组件内 renderjs 块不执行）。另需一个选项式 `<script>` 块接 callMethod，因为 callMethod 只认选项式 methods |
+| `src/pages/lab/lab.vue` 里的两个块 | 1196 | 页面内联 `<script module="rc" lang="renderjs">` + 选项式桥接 `<script>` | **echarts 壳本体（v19）**，也是本清单里唯一有 npm 依赖的一件（要 `npm i echarts`）。它不受第 0 节第 1 条约束，但**必须内联在页面里，不能做成组件**（v19 真机实测：组件内 renderjs 块不执行）。另需一个选项式 `<script>` 块接 callMethod，因为 callMethod 只认选项式 methods。**v26 补了第二个壳（DOM 自绘）：它没有新增任何 `script` 块**，只是 `script setup` 里的 `domBars` computed + 模板里一段 `v-if` + 样式，靠页面上的壳开关与 echarts 壳同位置切换。所以**若目标平台只做柱状图，可以只搬 DOM 壳，连 `npm i echarts` 都不用**（省掉实测 502 KB 视图层产物），这一条现在是有代码支撑的，不是推想 |
 | ~~`src/components/bar-chart/bar-chart.vue`~~ | — | **v19 已删除** | 旧方案：把 renderjs 壳做成 `.vue` 组件。**它编译得过、不报错，但 App 真机上整个块不执行**（v18 对照实验证实）。删它是为了不让搬运者拷一个看上去很正常的错件 —— 要看正确写法请看 `lab.vue` |
 | `scripts/check.mjs` | 96 | CLI 跑批，失败退码 1 | `package.json` 里的 `check*` 脚本 |
-| `scripts/check-port.mjs` | 331 | **本清单的可执行部分（44 条）**，见第 5 节 | 无（夹具内联，故意不依赖任何 demo 文件） |
+| `scripts/check-port.mjs` | 355 | **本清单的可执行部分（45 条）**，见第 5 节 | 无（夹具内联，故意不依赖任何 demo 文件） |
 
 关于 mock 文件要说明一句，否则容易搬错：`src/mock/weekly-report.md` 是**测试夹具**而不是演示数据。
 它存在的理由是「小样例测不出来的东西只有在真实体量下才暴露」（见第 5 节第 1 条）。
@@ -244,10 +245,24 @@
     通用形式：**凡是“用眼睛才发现数据假”的地方，都要把它量成断言**（柱高 max/min、跨周峰谷、率值分位差、父子比），
     并用 `npm run mutate:data` 反向验证这些断言不是装饰。
 
-> `check:port` 已对第 **1–7** 条做了行为判据，对第 **11–18** 条做了结构/纯度/条数与 v21 新补的四项包络（共 44 条，全部不依赖 demo 文件；v15 由 31 → 32，v16 由 32 → 37，v21 由 37 → 42：新增 chart.js 导出面、空表投影不抛、pickBand 语义、renderjs 卸载钩子与错误落点五项，v22 由 42 → 43：第 18 条的布局回归位，v23 由 43 → 44：`mutate:data` 入口存在性，v24 条数不变但把 chart 的阈值由 88 抬到 97）；
+20. **两个壳并存时，“各自自洽”不等于“说的是同一件事”**。（v26，DOM 壳落地时新增）
+    `chart.js` 现在有两个出口：`toEChartsOption`（跨层给 echarts）与 `toDomBars`（给 DOM 自绘），它们读同一份 `chartSpec`。
+    危险不在单个壳算错，而在**两个壳分岔**：用户切过去只会说「换个壳反而看不清了」，而各自的断言集全绿。
+    这不是假想：变异 `dom_rotate_threshold_split`（把 DOM 壳的斜排阈值从 `>6` 改成 `>12`）它自己完全自洽（仍然是「柱多就斜排」），
+    但 11 根柱那一层两个壳分岔 —— **只有跨壳比对的那条断言能抓，单壳断言一条都不会红**。
+    所以判据是四条交叉项：柱序 == `xAxis.data`、`heightPct` 与柱值对同一个 span 成比例、显示文本逐柱相等、斜排阈值同判据；
+    `check:port` 另用一条**独立夹具**的跨壳一致性闸守这件事（不依赖 spec 文件里的断言条数）。
+    同批补一条 DOM 壳专属的静默位：`span = ticks.top - axisMin` 为 0 时算出 `NaN` 写进 `style`，
+    浏览器**直接无视那条声明**，柱子全部塌成 0 高且不报错（echarts 拿到 NaN 至少会在控制台叫一声）。
+    所以 `toDomBars` 里那道 `usable = bands.length > 0 && span > 0` 不是防御式花架子，有专条断言与专条变异盯它。
+    通用形式：**同一个数据源有多个渲染出口时，一致性必须显式断言，不能靠“它们都读同一份 spec”这句话**。
+
+> `check:port` 已对第 **1–7** 条做了行为判据，对第 **11–18** 条做了结构/纯度/条数与 v21 新补的四项包络（共 45 条，全部不依赖 demo 文件；v15 由 31 → 32，v16 由 32 → 37，v21 由 37 → 42：新增 chart.js 导出面、空表投影不抛、pickBand 语义、renderjs 卸载钩子与错误落点五项，v22 由 42 → 43：第 18 条的布局回归位，v23 由 43 → 44：`mutate:data` 入口存在性，v24 条数不变但把 chart 的阈值由 88 抬到 97，v26 由 44 → 45：`toDomBars` 进导出面 + 第 20 条的跨壳一致性闸，并把 chart 阈值由 97 抬到 111）；
 > 第 8 条是结构性认识，测试守不住，只能靠本文传递 —— 搬的时候自己记得。
 > 第 **9–10** 条由 `providers.spec.js`（44 条）守着，并用 `npm run mutate:providers` 反向验过：5 个变异全被抓到。
-> 第 **11–17** 条由 `chart.spec.js`（97 条）守着，并用 `npm run mutate:chart` 反向验过：24 个变异全被抓到。
+> 第 **11–17** 条由 `chart.spec.js`（111 条）守着，并用 `npm run mutate:chart` 反向验过：31 个变异全被抓到。
+> 第 **20** 条（两个壳的一致性）由 `chart.spec.js` 第十六组 14 条 + `check:port` 一条独立夹具闸守着，
+> 7 个 DOM 壳变异全被抓到 —— 其中 `dom_rotate_threshold_split` **只能被跨壳断言抓到**，它是这条认识存在的理由本身。
 > 第 **18** 条由 `check:port` 一条文本断言守着（`.chart-back` 规则块里出现 `position` 就红），已用变异反向验过：
 > 把 `position: absolute` 塞回去 → 42/1 退码 1，改完逐字节比对 MD5 确认已复原。
 > 第 **19** 条由 `bigdoc.spec.js` 第十二组（6 条离散度断言）守着，并用 `npm run mutate:data` 反向验过：5 个变异全被抓到 → 54/0，跑完生成器与两份产物逐字节复原。
@@ -318,14 +333,16 @@
 在新仓库根目录跑下面几条，**期望值如下**：
 
 ```
-npm run check:port        → 通过 44 / 失败 0
-npm run check             → 合计：通过 233 / 失败 0 / 待补 1
+npm run check:port        → 通过 45 / 失败 0
+npm run check             → 合计：通过 256 / 失败 0 / 待补 1
 npm run mutate:providers  → 全部变异都被抓到，守卫不是装饰。
 npm run mutate:chart      → 全部变异都被抓到，守卫不是装饰。＋末行「chart.js 已逐字节复原。」
 npm run mutate:data       → 全部变异都被抓到，离散度守卫不是装饰。＋末行「生成器与两份产物均已逐字节复原。」
 ```
 
-（v16 现值：check 138 → 183，check:port 32 → 37；v21 现值：check 183 → 226（`chart.spec.js` 由 45 → 88），check:port 37 → 42，`mutate:chart` 由 6 个变异 → 20 个；v22 现值：check 不变，check:port 42 → 43；v23 现值：check 226 → 233（`bigdoc.spec.js` 由 47 → 54），check:port 43 → 44，新增 `mutate:data` 5 个变异。
+（v16 现值：check 138 → 183，check:port 32 → 37；v21 现值：check 183 → 226（`chart.spec.js` 由 45 → 88），check:port 37 → 42，`mutate:chart` 由 6 个变异 → 20 个；v22 现值：check 不变，check:port 42 → 43；v23 现值：check 226 → 233（`bigdoc.spec.js` 由 47 → 54），check:port 43 → 44，新增 `mutate:data` 5 个变异；
+v24 现值：check 233 → 242（`chart.spec.js` 由 88 → 97），check:port 条数不变 —— ⚠ **这一轮当时漏改了上面 `npm run check` 那一行，所以 233 从 v24 起就是旧数字**，v26 才把它补正（这里记一笔，是为了让下一个人知道：表里的数字会陈，不跟着改就是错的）。
+v26 现值：check 242 → 256（`chart.spec.js` 由 97 → 111），check:port 44 → 45，`mutate:chart` 由 24 个变异 → 31 个。
 为何 `mutate:chart` 必须看到末行那句而不是自己去跑 `git diff`：它靠改写 `chart.js` 做源码级变异，而 **`git diff` 对未跟踪文件恒为空**，拿它当复原凭据等于没验。）
 
 - 前者守的是**不变量**（纯函数没被污染、锚定还在、归一化还在、断言网还在、环境前提还在）。
