@@ -191,8 +191,8 @@ try {
  */
 try {
 	const cm = await importMod('src/utils/chart.js')
-	push('静默位', 'chart.js 导出空态与点击解析（EMPTY_SPEC / pickBand / morphState）+ 第二个壳的投影 toDomBars',
-		!!(cm.EMPTY_SPEC && cm.pickBand && cm.morphState && cm.toDomBars),
+	push('静默位', 'chart.js 导出空态与点击解析（EMPTY_SPEC / pickBand / morphState）+ 第二个壳的投影 toDomBars + 组身份取值 layerGroupId',
+		!!(cm.EMPTY_SPEC && cm.pickBand && cm.morphState && cm.toDomBars && cm.layerGroupId),
 		`实际导出：${Object.keys(cm).sort().join(', ')}`)
 	push('静默位', '空表投影不抛错（v21 白屏回归位）', (() => {
 		try {

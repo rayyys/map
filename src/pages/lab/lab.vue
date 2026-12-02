@@ -241,7 +241,7 @@ import { run as runChartSpecFn } from '@/utils/__tests__/chart.spec.js'
 import { PROVIDERS, buildSheetItems, openMapPicker } from '@/utils/providers.js'
 import { parse } from '@/utils/mdparse.js'
 import { createDrill, distinctEntities } from '@/utils/drill.js'
-import { buildBar, toEChartsOption, toDomBars, morphState, pickBand, EMPTY_SPEC } from '@/utils/chart.js'
+import { buildBar, toEChartsOption, toDomBars, morphState, pickBand, layerGroupId, EMPTY_SPEC } from '@/utils/chart.js'
 import { WEEKLY_REPORT_MD } from '@/mock/weekly-report.js'
 
 /** 测试 POI：BD09 坐标，正式链路由后端下发，这里手填一个杭州样本即可 */
@@ -496,7 +496,14 @@ const chartSpec = computed(() => {
 	try {
 		return buildBar(curTable.value, {
 			yCol: cols[Math.min(yPick.value, cols.length - 1)],
-			childOf: (l) => drill.childOf(l)
+			childOf: (l) => drill.childOf(l),
+			/**
+			 * ★ 本层的父身份（v27，分裂补间的对应关系就靠它）。
+			 * 取值规则不写在页面里了，提到 chart.js 的 layerGroupId：
+			 * 这件事写错了不报错、不崩，只是柱子不再分裂，而断言伸不进这个 computed ——
+			 * 判据留在视图层就是留在断言够不着的地方。页面只负责递它手上的 crumbs。
+			 */
+			groupId: layerGroupId(crumbs.value)
 		})
 	} catch (e) {
 		// 某层真可能没有可画的列（如附录的纯文本表），崩了会整页白屏，比不画图严重
@@ -549,20 +556,28 @@ const shellText = computed(() => {
 
 /** 上一批柱子的实体身份，用来判「能不能逐柱过渡」。只在用户动作前记录 */
 const prevKeys = ref([])
+// v27 补：光有 key 只能判「同一批实体」，判不出「父子分裂」—— 后者靠 childGroupId
+const prevChildGroups = ref([])
 function markPrev() {
-	prevKeys.value = chartSpec.value.bands.map((b) => b.key)
+	const bs = chartSpec.value.bands
+	prevKeys.value = bs.map((b) => b.key)
+	prevChildGroups.value = bs.map((b) => b.childGroupId || '')
 }
 const morphText = computed(() => {
-	// 三态而不是布尔：以前「换 Y 列导致排序变了」会被归进「实体集变了」，
-	// 而实体集明明一模一样 —— 那是错的叙述。
-	// 另外文案只说「有资格」，不说「一定补间」：壳当前走 notMerge=true，
-	// 真机上到底是补间还是整层重生，仍要靠眼睛看，不能在这里替它下结论。
-	const st = morphState({ type: 'bar', bands: prevKeys.value.map((k) => ({ key: k })) }, chartSpec.value)
+	// 四态而不是布尔：以前「换 Y 列导致排序变了」会被归进「实体集变了」，
+	// 而实体集明明一模一样 —— 那是错的叙述。v27 又拆出第四态 divide。
+	// 文案只说「有资格」不说「一定补间」：补间行为发生在库内，断言测不到，真机也没结帐。
+	const st = morphState(
+		{ type: 'bar', bands: prevKeys.value.map((k, i) => ({ key: k, childGroupId: prevChildGroups.value[i] })) },
+		chartSpec.value
+	)
 	return st === 'same'
 		? '同批同序 → 有逐柱过渡资格'
 		: st === 'reorder'
 			? '同批仅换序 → 实体没变'
-			: '实体集变了 → 只能整层推进'
+			: st === 'divide'
+				? '父子分裂 → 一根裂成 N 根（组身份对得上）'
+				: '实体集无关 → 只能整层推进'
 })
 const foldText = computed(() => {
 	const m = chartSpec.value.meta
@@ -678,9 +693,14 @@ function runChartSpec() {
 import * as echarts from 'echarts/core'
 import { BarChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
+// ★ morph 不是柱状图自带的，它是一个单独注册的 feature。不 use 它，
+// option 里写多少 universalTransition 都不会动 —— 与 v21 那个 LegacyGridContainLabel 同坑。
+// 依据：node_modules/echarts/lib/export/features.js 导出 installUniversalTransition，
+// 它靠 registerUpdateLifecycle('series:beforeupdate') 给 series 打 __universalTransitionEnabled。
+import { UniversalTransition } from 'echarts/features'
 import { CanvasRenderer } from 'echarts/renderers'
 
-echarts.use([BarChart, GridComponent, TooltipComponent, CanvasRenderer])
+echarts.use([BarChart, GridComponent, TooltipComponent, UniversalTransition, CanvasRenderer])
 
 /** 找出 option 里所有函数字段的路径。逻辑层写的函数到 App 视图层会被静默丢掉 */
 function findFns(o, path, acc) {
@@ -839,11 +859,17 @@ export default {
 					)
 				}
 			})
-			// notMerge=true：下钻换了实体集合必须整图替换。留着 merge 会让上一层类目残在轴上 —— 那是数据错
-			// ⚠ 代价未评清：同一批实体换 Y 列时，notMerge 会让柱子重生而不是补间，
-			//    所以 morphText 只说「有过渡资格」，不说「一定补间」。
+			/**
+			 * 整层替换而不是 merge：下钻换了实体集合时必须把上一层的类目真替掉，
+			 * 残在轴上是数据错（v21 定的）。但当年只有 notMerge / merge 两个选项，
+			 * 而 merge 会残类目 —— v27 验出来 **replaceMerge 同时给得起两件事**：
+			 * 组件整层重建（类目不残留），而实例还在，分裂补间照样能跑。
+			 * 实测数据（H5、逐帧抓 zrender 包围盒）：merge 与 replaceMerge 两种都出补间，
+			 * x 离散度序列前几帧钉在 3（新柱叠在父柱位置上）再涨到 7 —— 那就是分裂的形态；
+			 * 如果只是重生，第一帧就会直接是 7。所以这里选 replaceMerge 而不是回退到 merge。
+			 */
 			try {
-				this.chart.setOption(opt, true)
+				this.chart.setOption(opt, { replaceMerge: ['series', 'xAxis', 'yAxis'] })
 			} catch (e) {
 				this.err('setOption 失败：' + e.message)
 			}
@@ -986,7 +1012,12 @@ export default {
 	border-radius: 4rpx 4rpx 0 0;
 }
 .bars-bar.dim {
-	opacity: 0.55;
+	/*
+	 * 以前这里是 `opacity: .55`，而 echarts 壳的对应物是个没人读的 hl 死键 ——
+	 * 同一个事实在两个壳上长得不一样（v26 的跨壳一致性）。v27 统一成描边：
+	 * 分裂动画期间透明度必须留给库自己算（clone 靠 1-(1-α)^(1/N) 还原叠加色）。
+	 */
+	border: 1rpx dashed #b9c4d6;
 }
 .bars-labs {
 	display: flex;

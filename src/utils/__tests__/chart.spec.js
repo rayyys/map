@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 柱状图 spec 层断言集 —— src/utils/chart.js 的验收工具（阶段 3 / T4.4，选型改判 ECharts 后新增）
  *
  *   npm run check:chart
@@ -23,6 +23,7 @@ import {
 	EMPTY_SPEC,
 	overlapRatio,
 	entityKey,
+	layerGroupId,
 	fmtValue,
 	niceTicks,
 	MAX_ANIM_BANDS
@@ -266,16 +267,54 @@ export function run() {
 		opt.series[0].data[0].itemId,
 		sBig.bands[0].key
 	)
-	eq('下钻不默认开 morph', opt.universalTransition.enabled, false)
+	/*
+	 * ★ v21~v26 这一行钉的是**根 option** 上的 `universalTransition.enabled === false`，
+	 * 而 v27 查源码发现那个位置在 echarts 6.1.0 里**没有任何读取点**：全仓唯一读它的
+	 * `model/Series.js:447` 取的是 series 级 option。于是这条断言一直绿着，却什么都没守 ——
+	 * 死键断言给的是虚假安全感，比没有断言更糟。现在钉真位置。
+	 * 开关不再默认关：分裂补间就是这版要的功能，但它必须**跟随 anim.enabled** ——
+	 * EMPTY_SPEC 与关了动画的 spec 拿到一个开着的开关，等于背着人把动画打开了。
+	 */
 	ok(
-		'不可下钻的柱子被压暗（视觉上要能区分能不能点）',
-		opt.series[0].data.some((d) => d.hl.opacity < 1),
-		'至少一根带 hl.opacity'
+		'★ morph 开关在 series 级（真读取点），根 option 那个死键已确认不存在',
+		!!opt.series[0].universalTransition && opt.series[0].universalTransition.enabled === true && opt.universalTransition === undefined,
+		`series=${JSON.stringify(opt.series[0].universalTransition)} / root=${JSON.stringify(opt.universalTransition)}`
+	)
+	ok(
+		'★ 关了动画的 spec 不该拿到开着的开关（EMPTY_SPEC 走的是同一张投影）',
+		(toEChartsOption(EMPTY_SPEC).series[0].universalTransition || {}).enabled === false,
+		JSON.stringify(toEChartsOption(EMPTY_SPEC).series[0].universalTransition)
+	)
+	/*
+	 * 这条以前钉的是 `d.hl.opacity < 1`，而 hl 是个**死键**（全仓没任何地方读它，跟上面那个
+	 * 根级 universalTransition 同一类错）：断言绿着，图上却从来没压暗过。
+	 * 现在钉 echarts 真读取的 `itemStyle`，并且把「动画期间不许自己改透明度」钉成硬约束。
+	 */
+	ok(
+		'不可下钻的柱子带描边（钉 echarts 真读取的 itemStyle，不是没人读的 hl）',
+		opt.series[0].data.every((d, i) => (sBig.bands[i].drillable ? !(d.itemStyle || {}).borderWidth : (d.itemStyle || {}).borderWidth > 0)),
+		JSON.stringify(opt.series[0].data.map((d) => d.itemStyle))
+	)
+	ok(
+		'★ 任何柱子都不得携带 opacity<1（clone 靠 1-(1-α)^(1/N) 还原叠加色，父柱半透会让 N 份复制品越叠越透）',
+		opt.series[0].data.every((d) => (d.itemStyle || {}).opacity === undefined || (d.itemStyle || {}).opacity === 1),
+		JSON.stringify(opt.series[0].data.map((d) => (d.itemStyle || {}).opacity))
 	)
 	ok(
 		`柱数 > ${MAX_ANIM_BANDS} 时逐柱 stagger 归零`,
 		buildBar(mk(MD_WIDE)).animation.stagger === 0,
 		`45 根柱 stagger=${buildBar(mk(MD_WIDE)).animation.stagger}`
+	)
+	/*
+	 * 这是一条**参数下限**守卫，不是症状守卫，得说清它守的是什么：
+	 * clone 分裂要把 N 份复制品从一个槽位扇开到 N 个位置（实测 8 → 11 根），位移量比
+	 * 「柱子原地长高」大一个量级。260ms 那个值是 v16 为后者定的，从没随动画类型重新量过。
+	 * 它挡不住“时长调错了还是难看”（那只能靠眼睛），但能挡住把它改回旧值时没人问一句。
+	 */
+	ok(
+		'★ 分裂要跨槽位飞行，duration 不得低于 400ms（260 是「原地长高」时代的值）',
+		buildBar(bigTable).animation.duration >= 400,
+		`duration=${buildBar(bigTable).animation.duration}`
 	)
 	eq('45 行表柱数就是 45（无周期列时不折叠）', buildBar(mk(MD_WIDE)).bands.length, 45)
 
@@ -436,7 +475,7 @@ export function run() {
 	eq('pickBand bands 不是数组返回 null', pickBand(null, 0), null)
 	eq('pickBand 空载荷返回 null', pickBand(BANDS, null), null)
 
-	// ---------- 十三、morph 三态 ----------
+	// ---------- 十三、morph 四态（第四态 divide 见第十七组）----------
 	const PAIR = { type: 'bar', bands: [{ key: 'a' }, { key: 'b' }] }
 	eq('同批同序 = same', morphState(PAIR, { type: 'bar', bands: [{ key: 'a' }, { key: 'b' }] }), 'same')
 	eq('★ 同批仅换序 = reorder（实体集没变，不能报成「实体集变了」）', morphState(PAIR, { type: 'bar', bands: [{ key: 'b' }, { key: 'a' }] }), 'reorder')
@@ -601,6 +640,142 @@ export function run() {
 		'真实周报走 DOM 壳：柱数与 echarts 壳一致，且没有任何一根高度越界',
 		dBig.bars.length === buildBar(bigTable).bands.length && dBig.bars.every((b) => b.heightPct >= 0 && b.heightPct <= 100),
 		`dom=${dBig.bars.length} 最高=${Math.max(...dBig.bars.map((b) => b.heightPct))}`
+	)
+	/*
+	 * v27：可点性提示以前只存在于 DOM 壳的 CSS（`.bars-bar.dim { opacity:.55 }`），
+	 * echarts 壳里的 `hl` 是死键 —— 同一个事实在两个壳上长得不一样，而切壳按钮就在这个页面上，
+	 * 它违反的是 v26 整组的立身之本。柱宽同理（CSS 56% vs barMaxWidth 28px）。
+	 */
+	ok(
+		'★ 可点性提示跨壳一致：DOM 壳的 dim class 与 echarts 壳的描边同真同假',
+		dSum.bars.length === oSum.series[0].data.length &&
+			dSum.bars.every((b, i) => !!b.drillable === !((oSum.series[0].data[i] || {}).itemStyle || {}).borderWidth),
+		`dom=${JSON.stringify(dSum.bars.map((b) => !!b.drillable))} ec=${JSON.stringify(oSum.series[0].data.map((d) => !!((d.itemStyle || {}).borderWidth)))}`
+	)
+	// 上一版这里写成 eq([a,b,c], [a,b,c])，两边是同一个表达式 —— 空断言，永远绿。
+	// 改字面量后又红一次：eq 是严格 ===，两个数组永远不相等（报错里“实际/期望长得一样”就是它指纹）。
+	// 所以这里必须拼成串再比。
+	const domBarWidthCss = 56 // lab.vue `.bars-bar { width: 56% }`，改它必须同时改这里
+	const ecW = oSum.series[0].barWidth
+	eq(
+		'★ 柱宽必须是百分比且与 DOM 壳同值（像素上限不随容器变，一边变粗一边不变）',
+		[typeof ecW, /%$/.test(ecW || ''), parseFloat(ecW), oSum.series[0].barMaxWidth === undefined].join('|'),
+		['string', true, domBarWidthCss, true].join('|')
+	)
+
+	// ---------- 十七、组身份：分裂补间唯一的对应依据（v27）----------
+	/*
+	 * 官网那个「一根柱子裂成 N 根」靠的不是开关而是**数据里的父子身份**：
+	 * 父层每根柱带 childGroupId（我要裂成哪一组），子层整层带 groupId（我是谁的下一层）。
+	 * ★ 这组的重心是**跨层比对**两侧能不能撞上：单看任何一层都永远自洽，而撞不上时的
+	 *   失败方式是静默的 —— 不报错、不崩，只是柱子不再分裂、直接淡入（与第一组拿
+	 *   distinctEntities 交叉比柱数是同一种做法：不靠自己写的期望值喂自己）。
+	 */
+	const giRoot = buildBar(tSum)
+	eq('顶层 spec 的 groupId 必须是 root 而不是 undefined', giRoot.groupId, 'root')
+	eq('EMPTY_SPEC 也带 groupId（v21 那条早退分支缺字段的同构坑：投影会拿到 undefined）', EMPTY_SPEC.groupId, 'root')
+	ok(
+		'空串/非字符串的 groupId 一律退回 root（echarts 对 falsy 会静默退回按下标配对）',
+		buildBar(tSum, { groupId: '' }).groupId === 'root' && buildBar(tSum, { groupId: 7 }).groupId === 'root',
+		`''→${buildBar(tSum, { groupId: '' }).groupId} / 7→${buildBar(tSum, { groupId: 7 }).groupId}`
+	)
+	const giParent = buildBar(tSum, { childOf: (l) => (l === 'A仓' ? { matchedBy: 'exact' } : false) })
+	eq('可下钻柱的 childGroupId == entityKey(行标签)', giParent.bands.find((b) => b.key === 'A仓').childGroupId, entityKey('A仓'))
+	eq('不可下钻柱的 childGroupId 是空串（键不能消失，也不能拿父身份凑数）', giParent.bands.find((b) => b.key === 'B仓').childGroupId, '')
+	ok(
+		'★ childGroupId 与 drillable 同真同假（一根不能点的柱子声称自己有下一层，就是让动画在说谎）',
+		giParent.bands.every((b) => !!b.childGroupId === !!b.drillable),
+		JSON.stringify(giParent.bands.map((b) => [b.key, b.drillable, b.childGroupId]))
+	)
+	/*
+	 * ★ 专抓「图省事用子层标题算身份」的写法。drill.childOf 命中的是 section.title，
+	 * 而行标签与标题可以不同名（「杭州市」/「杭州」）—— 一旦有一侧改用标题，两侧就错开，
+	 * 而错开不报错。这条靠一个假 childOf（总是命中、但 section.title 与行标签故意不同）钉住取值来源。
+	 */
+	const giTrap = buildBar(tSum, { childOf: () => ({ matchedBy: 'exact', section: { title: '站点明细表' } }) })
+	ok(
+		'★ 子层标题与行标签不同名时，组身份仍取行标签而不是 section.title',
+		giTrap.bands.every((b) => b.childGroupId === entityKey(b.label)),
+		JSON.stringify(giTrap.bands.map((b) => [b.label, b.childGroupId]))
+	)
+	// 投影层：两个键必须真到 data item 上（到不了 = 写了等于没写）
+	const giOpt = toEChartsOption(giParent)
+	ok(
+		'★ 投影把 groupId / childGroupId 带到每个 data item（只放在 series 级不构成对应关系）',
+		giOpt.series[0].data.every((d) => typeof d.groupId === 'string' && typeof d.childGroupId === 'string'),
+		JSON.stringify(giOpt.series[0].data.map((d) => [d.groupId, d.childGroupId]))
+	)
+	const giRT = JSON.parse(JSON.stringify(giOpt))
+	ok(
+		'两个新键能过 JSON 往返（App 端跨层靠序列化，键消失是静默错）',
+		giRT.series[0].data.every(
+			(d, i) => d.groupId === giOpt.series[0].data[i].groupId && d.childGroupId === giOpt.series[0].data[i].childGroupId
+		),
+		'往返后逐柱比对'
+	)
+	/*
+	 * ★ 父侧身份也得真到 data item 上。上一条只管「两个键是不是字符串」，
+	 * 所以把投影写成 `childGroupId: ''` 时它依旧绿 —— 而柱子的对应关系恰好就死在这一格上，
+	 * 依旧不报错、只是不分裂。 v27 第一轮变异测试就是这个漏网发现的（见 mutate-chart.mjs）。
+	 */
+	ok(
+		'★ 逐柱 childGroupId 与 spec 一致且至少一根非空（全给空串也是一种“合法字符串”）',
+		giOpt.series[0].data.every((d, i) => d.childGroupId === giParent.bands[i].childGroupId) &&
+			giOpt.series[0].data.some((d) => d.childGroupId !== ''),
+		JSON.stringify({ opt: giOpt.series[0].data.map((d) => d.childGroupId), spec: giParent.bands.map((b) => b.childGroupId) })
+	)
+	/*
+	 * ★ 真跨层：不拿算好的期望值喂自己，而是走页面实际使用的那条链 ——
+	 * 父侧由 buildBar 从行标签算 childGroupId，子侧由页面把 crumbs 递给 layerGroupId 算 groupId。
+	 * 两条完全不同的取值路径必须汇到同一个串上，否则分裂动画根本不会发生。
+	 */
+	const gx = createDrill(parsed)
+	const gxParent = buildBar(gx.current().table, { childOf: (l) => gx.childOf(l) })
+	const gxClicked = gxParent.bands.find((b) => b.drillable)
+	let gxPair = null
+	if (gxClicked && gx.enter(gxClicked.label, null).ok) {
+		const cr = gx.breadcrumb()
+		gxPair = {
+			crumbs: cr.slice(),
+			parent: gxClicked,
+			// 与 lab.vue 走的是同一个函数（不是抄一遍它的表达式）：
+			// 取值规则一旦住在页面里，这组断言就整组变成装饰 —— 改错了也没人红
+			child: buildBar(gx.current().table, { groupId: layerGroupId(cr) })
+		}
+		gx.popTo(0)
+	}
+	ok(
+		'★ 跨层：子层 groupId == 父层被点那根的 childGroupId（对不上就没分裂动画，而且不报错）',
+		gxPair ? gxPair.child.groupId === gxPair.parent.childGroupId : null,
+		gxPair
+			? `由「${gxClicked.label}」进入下一层：父 childGroupId=${gxPair.parent.childGroupId} / 子 groupId=${gxPair.child.groupId}`
+			: '未找到可下钻行（属夹具问题，待补）'
+	)
+	ok(
+		'★ 跨层进图：子层每根柱的 groupId 都是被点那根的身份（不是只有一根带）',
+		gxPair ? toEChartsOption(gxPair.child).series[0].data.every((d) => d.groupId === gxPair.parent.childGroupId) : null,
+		gxPair ? `子柱数=${gxPair.child.bands.length}` : '未找到可下钻行'
+	)
+	eq('★ layerGroupId 取的是最后一个（当前层自己的面包屑名 = 上一层被点的那一行），不是倒数第二个（那是爷爷层）', layerGroupId(['全国', '华东', '杭州']), entityKey('杭州'))
+	push(
+		'★ 差一层是个真 bug（本组当场拓出来的）：取 crumbs[len-2] 会让子层挂到爷爷层/文档标题上，而失败不报错',
+		layerGroupId(['全国', '华东']) !== layerGroupId(['全国', '华东', '杭州']),
+		`两层=${layerGroupId(['全国', '华东'])} / 三层=${layerGroupId(['全国', '华东', '杭州'])}（drill.path[k].label 存的是“点哪一行进来的第 k 层”）`
+	)
+	eq('★ 顶层（crumbs 只有一层）算出来是 root，不能把顶层自己的标题当父身份', layerGroupId(gx.breadcrumb()), 'root')
+	eq('只有一层与空 crumbs 都是 root', layerGroupId(['总部']) === 'root' && layerGroupId([]) === 'root' && layerGroupId(null) === 'root', true)
+	eq('crumbs 里的行标签带空格时两侧仍撞上（layerGroupId 跑 entityKey，与 childGroupId 同口径）', layerGroupId(['总部', ' 华东 ']), entityKey('华东'))
+	// 第四态 divide
+	const DV_P = { type: 'bar', bands: [{ key: 'a', childGroupId: 'g1' }, { key: 'b', childGroupId: '' }] }
+	eq('父的 childGroupId 对上子的 groupId = divide', morphState(DV_P, { type: 'bar', groupId: 'g1', bands: [{ key: 'x' }, { key: 'y' }] }), 'divide')
+	eq('★ 柱数相同也判 divide（组身份必须排在长度比较之前，否则下钻永远被归成 different）', morphState(DV_P, { type: 'bar', groupId: 'g1', bands: [{ key: 'x' }] }), 'divide')
+	eq('子层没带 groupId 时不误判 divide（退回原来的 different）', morphState(DV_P, { type: 'bar', bands: [{ key: 'x' }, { key: 'y' }] }), 'different')
+	eq('父层没带 childGroupId（上一层是旧 spec）也不误判 divide', morphState({ type: 'bar', bands: [{ key: 'a' }] }, { type: 'bar', groupId: 'g1', bands: [{ key: 'x' }] }), 'different')
+	ok('★ divide 不授「逐柱过渡」资格（一对多不是逐柱；canMorph 刻意仍只认 same）', canMorph(DV_P, { type: 'bar', groupId: 'g1', bands: [{ key: 'x' }, { key: 'y' }] }) === false, '')
+	ok(
+		'入参缺 bands 不抛错（空对空会退化到 same，不是 bug：没有柱就没有可过渡的东西，下钻链上碰不到这一支）',
+		['same', 'reorder', 'divide', 'different'].indexOf(morphState({ type: 'bar' }, { type: 'bar', groupId: 'g1' })) >= 0,
+		`实际=${morphState({ type: 'bar' }, { type: 'bar', groupId: 'g1' })}`
 	)
 
 	return out

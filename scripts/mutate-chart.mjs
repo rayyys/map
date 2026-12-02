@@ -116,7 +116,55 @@ const MUTATIONS = {
 	// 守卫：柱高比例必须等于数值比例，换壳不能改变视觉上的倍数关系
 	dom_height_doubled: [[/heightPct: v == null \? 0 : Math\.abs\(p - baselinePct\)/, 'heightPct: v == null ? 0 : Math.abs(p - baselinePct) * 2']],
 	// 守卫：网格线要铺到 top，浮点边界少了容差就会丢最后一条（轴顶端没线）
-	dom_grid_last_tick_lost: [[/v <= top \+ Math\.abs\(span\) \* 1e-9/, 'v < top']]
+	dom_grid_last_tick_lost: [[/v <= top \+ Math\.abs\(span\) \* 1e-9/, 'v < top']],
+
+	// ---- 以下为 v27 组身份（分裂补间）对应的变异 ----
+	// 守卫：★ 子层身份必须取行标签。图省事改用子层 section.title 是最自然的错写法，
+	// 而它不报错、不崩，只是两侧错开、柱子直接淡入 —— 十七组那个假 childOf 就是为这条准备的
+	child_groupid_from_title: [
+		[/b\.childGroupId = entityKey\(b\.label\)/, "b.childGroupId = entityKey((hit.section && hit.section.title) || b.label)"]
+	],
+	// 守卫：不可下钻的柱子不能声称自己有下一层（空串不能换成一个真值）
+	child_groupid_on_all_bands: [[/childGroupId: '',/, "childGroupId: 'ghost',"]],
+	// 守卫：★ crumbs 差一层 —— 这不是编的，是 v27 写 layerGroupId 时真踩的错（跨层断言当场把它抬出来的）
+	layer_groupid_off_by_one: [[/cr\[cr\.length - 1\]/, 'cr[cr.length - 2]']],
+	// 守卫：子层必须真的带父身份，不能整层都报 root
+	layer_groupid_always_root: [[/return cr\.length > 1 \? entityKey\(cr\[cr\.length - 1\]\) : 'root'/, "return 'root'"]],
+	// 守卫：groupId 拿不到时退回 root 而不能是 undefined（undefined 会在序列化里整键消失）
+	group_id_default_dropped: [
+		[/const groupId = typeof opts\.groupId === 'string' && opts\.groupId !== '' \? opts\.groupId : 'root'/, 'const groupId = opts.groupId']
+	],
+	// 守卫：两个键必须真到 data item 上（series 级开开关不构成对应关系）
+	// 锚点靠相邻两行写：data item 里 groupId 与 childGroupId 之间只有缩进，没注释
+	group_id_not_carried: [[/groupId,\r?\n(\t+)childGroupId:/, 'childGroupId: $1']],
+	child_group_id_hardcoded: [[/childGroupId: typeof b\.childGroupId === 'string' \? b\.childGroupId : ''/, "childGroupId: ''"]],
+	// 守卫：morph 开关位置必须在 series（真读取点）。搬回根 option 后功能静默失效，
+	// 而 v21~v26 那条断言当时钉的正是这个不生效的位置，所以它一直是绿的 —— 这条变异就是那次虚假安全感的实体
+	morph_switch_at_wrong_level: [
+		[/universalTransition: \{ enabled: !!anim\.enabled, divideShape: 'clone' \},/, ''],
+		[/animationDurationUpdate: anim\.duration,/, "animationDurationUpdate: anim.duration,\n\t\tuniversalTransition: { enabled: !!anim.enabled, divideShape: 'clone' },"]
+	],
+	// 守卫：第四态 divide 不能被长度比较抢在前面（下钻前后柱数几乎必然不同）
+	divide_state_missing: [[/if \(b\.length > 0 && next\.groupId != null && next\.groupId !== ''\) \{/, 'if (false) {']],
+
+	// ---- 以下为 v27 复验「为什么官网丝滑、我们割裂」三条参数改动对应的变异 ----
+	// 守卫：可点性提示必须落在 echarts 真读取的 itemStyle 上。
+	// 退回死键 hl 就是之前的真实状态：断言全绿、图上毫无效果 —— 这条变异就是那次虚假安全感的实体
+	hint_back_to_dead_key: [
+		[/itemStyle: b\.drillable \? \{\} : \{ borderColor: '#b9c4d6', borderWidth: 1, borderType: 'dashed' \}/, "hl: b.drillable ? { opacity: 1 } : { opacity: 0.55 }"]
+	],
+	// 守卫：动画期间不许自带透明度（clone 靠 1-(1-α)^(1/N) 还原叠加色，父柱半透会越叠越透）
+	bar_alpha_polluted: [
+		[/\{ borderColor: '#b9c4d6', borderWidth: 1, borderType: 'dashed' \}/, "{ borderColor: '#b9c4d6', borderWidth: 1, opacity: 0.55 }"]
+	],
+	// 守卫：柱宽退回像素上限就是两个壳一边变粗一边不变（DOM 壳是 width:56%）
+	bar_width_pixels: [
+		[/barWidth: '56%',/, 'barMaxWidth: 28,']
+	],
+	// 守卫：分裂的位移量要求的时长下限（260ms 是「柱子原地长高」时代定的）
+	duration_too_short_for_divide: [
+		[/duration: 500,/, 'duration: 260,']
+	]
 }
 
 const restore = () => writeFileSync(TARGET, ORIGIN, 'utf8')
@@ -124,6 +172,28 @@ process.on('exit', restore)
 
 let escaped = 0
 const rows = []
+
+/**
+ * ★ 基线预检（v27 加，因为我当场踩中了它）：先拿未变异的源码完整跑一次 check。
+ * 不预检的话，一旦断言文件自己语法错 / 本来就有红，每个变异都会因为“失败 > 0”被报成
+ * “全被抓到”—— 43 个绿色结论全部零信息。基线不绿就压根不该往下跑。
+ */
+const base = spawnSync(process.execPath, ['--experimental-default-type=module', path.join(HERE, 'check.mjs'), 'chart'], {
+	encoding: 'utf8',
+	cwd: path.join(HERE, '..')
+})
+const bm = /通过 (\d+) \/ 失败 (\d+) \/ 待补 (\d+)/.exec(base.stdout || '')
+if (!bm) {
+	console.log('基线预检失败：未变异的源码都跑不出断言结果，变异测试的结论无效。')
+	console.log((base.stderr || base.stdout || '').split('\n').slice(0, 4).join('\n'))
+	process.exit(1)
+}
+if (Number(bm[2]) > 0) {
+	console.log(`★ 基线不绿（未变异就失败 ${bm[2]} 条）：先修断言本身，否则每个变异都会被“本来就在红”伪装成被抓到。`)
+	console.log(firstFails(base.stdout))
+	process.exit(1)
+}
+console.log(`基线预检通过：${bm[1]} 条全绿，下面的“被抓到”才有意义。\n`)
 
 for (const [name, subs] of Object.entries(MUTATIONS)) {
 	let src = ORIGIN

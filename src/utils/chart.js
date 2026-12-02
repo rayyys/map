@@ -42,6 +42,9 @@ export const EMPTY_SPEC = {
 	baseline: 0,
 	axisMin: 0,
 	ticks: { step: 1, top: 1 },
+	// 本层挂在哪个父实体下。'root' = 顶层，它永远非空 ——
+	// 因为 echarts 拿不到 groupId 时会静默退回按下标配对（那会说谎），见 toEChartsOption
+	groupId: 'root',
 	animation: { enabled: false, duration: 0, stagger: 0 },
 	meta: null,
 	warnings: []
@@ -57,6 +60,21 @@ const VALUE_AGG = { sum: 'sum', avg: 'avg', ratio: 'avg' }
  */
 export function entityKey(label) {
 	return String(label == null ? '' : label).trim()
+}
+
+/**
+ * 本层挂在哪个父实体下 —— 从面包屑算 groupId（v27）。
+ * 为什么放在协议层而不是就地写在页面里：这一条是分裂补间的对应依据，
+ * 写错了不报错也不崩，只是柱子不再分裂 —— 把一个会静默失败的判据
+ * 留在断言够不着的地方，等于它不存在。页面只该递进来它手上的 crumbs。
+ * ★ 取的是**最后一个**而不是倒数第二个，这里踩过一次差一层的坑：
+ * drill.path[k].label 记的是「点哪一行进来的第 k 层」，也就是**当前层自己的那一项就是父实体**；
+ * 倒数第二项是爷爷层的名。顶层（length===1）那一项是文档标题而不是数据行，不能当身份用，
+ * 所以只能退到 'root'。这三格语义必须分开：父身份 / 爷爷层 / 文档标题。
+ */
+export function layerGroupId(crumbs) {
+	const cr = Array.isArray(crumbs) ? crumbs : []
+	return cr.length > 1 ? entityKey(cr[cr.length - 1]) : 'root'
 }
 
 /** 周期列（正交维度）。找不到就返回 -1，表示这张表没有第二维度 */
@@ -98,6 +116,9 @@ export function niceTicks(max, count = 4) {
  * @param {(label:string)=>(false|{matchedBy:string})} [opts.childOf] 由 drill.childOf 注入，
  *        用它而不是引 drill 实例，是为了让断言能传一个假函数进来验 drillable 字段
  * @param {number} [opts.top] 只画前 N 根（排名场景），其余折进 warnings
+ * @param {string} [opts.groupId] 本层挂在哪个父实体下（v27）。不传就是 'root'。
+ *        它必须等于**上一层被点那根的 childGroupId**，否则 echarts 找不到父子对应，
+ *        分裂动画静默失效 —— 所以 lab.vue 那边用同一个 entityKey 算，不自己发一个名字
  */
 export function buildBar(table, opts = {}) {
 	if (!table || !Array.isArray(table.columns) || !Array.isArray(table.rows)) {
@@ -107,6 +128,9 @@ export function buildBar(table, opts = {}) {
 	const yAgg = table.agg[yi]
 	const pci = periodColIndex(table, opts.periodCol)
 	const warnings = []
+	// 父身份要在早退分支之前就算好：v21 那次就是字段长在循环之后，早退的 spec 缺字段把投影拼崩了。
+	// 非空字符串才收，否则一律退回 'root' —— 空串到了 echarts 那边是 falsy，会静默退到按下标配对
+	const groupId = typeof opts.groupId === 'string' && opts.groupId !== '' ? opts.groupId : 'root'
 	/**
 	 * mode / scale / unit 先算出来。它们早退分支也要用 ——
 	 * v21 之前的写法是把它们放在分组循环之后，于是早退的 spec 缺字段，
@@ -151,6 +175,7 @@ export function buildBar(table, opts = {}) {
 		// 投影是在另一个 computed 里裸调的，于是一张空表能让整页白屏。
 		return {
 			...EMPTY_SPEC,
+			groupId,
 			x: { name: table.columns[xi] || '', kind: classifyAxis(table.columns[xi]) },
 			y: { name: yAgg.name, agg: yAgg.agg, mode, scale, unit },
 			meta: { rowCount: table.rows.length, bandCount: 0, collapsed: false },
@@ -205,6 +230,8 @@ export function buildBar(table, opts = {}) {
 			n: g.vals.length,
 			periods: g.periods.length,
 			drillable: false,
+			// 我在下一层的哪个组里。不可下钻的柱子保持空串（echarts 那侧 falsy 就是不参入分裂）
+			childGroupId: '',
 			matchedBy: null
 		}
 	})
@@ -226,6 +253,14 @@ export function buildBar(table, opts = {}) {
 			if (hit) {
 				b.drillable = true
 				b.matchedBy = hit.matchedBy
+				/**
+				 * ★ 子层组身份（v27，分裂补间的对应关系就靠它）。
+				 * 这里刻意用 `entityKey(b.label)`（行标签）而不是 `normLabel(hit.section.title)`（子层标题）：
+				 * 两侧必须用**同一个导函数**才能撞上。而进入子层时页面手上的信息就是那一行的标签，
+				 * 所以两侧都取 entityKey(行标签)。一旦有一侧改用标题，行标签「杭州市」与标题「杭州」
+				 * 就对不上 —— 而失败方式是**静默的**：不报错、不崩，只是柱子不再分裂，直接淡入。
+				 */
+				b.childGroupId = entityKey(b.label)
 			}
 		}
 	}
@@ -259,9 +294,16 @@ export function buildBar(table, opts = {}) {
 		baseline: 0,
 		axisMin,
 		ticks,
+		groupId,
 		animation: {
 			enabled: true,
-			duration: 260,
+			/**
+			 * 500ms 不是抄官网的数，是按分裂的位移量重新量过的：
+			 * 以前是 260ms，那是 v16 给「柱子原地长高」定的值。而 clone 分裂要把
+			 * N 根复制品从同一个槽位扇开到 N 个不同位置（实测 8 根 → 11 根），
+			 * 位移量大一个量级，260ms 会把「飞」压成「闪」。官网示例也写的 500。
+			 */
+			duration: 500,
 			stagger: total > MAX_ANIM_BANDS ? 0 : 15
 		},
 		meta: { rowCount: table.rows.length, bandCount: total, collapsed: total !== table.rows.length },
@@ -307,12 +349,25 @@ export function toEChartsOption(spec) {
 	const ticks = (spec && spec.ticks) || { step: 1, top: 1 }
 	const y = (spec && spec.y) || {}
 	const unit = y.unit || ''
+	/**
+	 * ★ 父身份（v27）。拿不到也要给 'root' 而不是 undefined：
+	 * echarts 的 getGroupId 在拿不到 groupId 时会静默退回 `data.getId(dataIndex)`，
+	 * 而我们给 data item 用的键是自定义的 `itemId` 而不是 echarts 的 `id`，
+	 * 那条 fallback 对我们只会给 undefined —— 于是配对完整没有依据，只剩按下标连线。
+	 * 不报错、不崩，只是动画在说谎 —— 这才是 v21 那句「默认 morph 会说谎」的真正成因。
+	 */
+	const groupId = spec && typeof spec.groupId === 'string' && spec.groupId !== '' ? spec.groupId : 'root'
 	return {
 		animation: anim.enabled,
 		animationDuration: anim.duration,
 		animationDelay: null, // 逐柱延迟由壳用函数补，此处占位以保持 JSON-safe
 		animationDurationUpdate: anim.duration,
-		universalTransition: { enabled: false }, // ★ 下钻是「一个实体裂成一堆」，默认 morph 会说谎
+		// v21 到 v26 这里始终写着一句 `universalTransition: { enabled: false }`，
+		// 而 chart.spec.js 有条断言钉它「下钻不默认开 morph」—— v27 查源码发现：**这个位置在 6.1.0 里没人读**。
+		// 全仓只有一个读取点 `model/Series.js:447`，取的是 **series 级** option.universalTransition；
+		// 其余三处（morphTransitionHelper:114 / universalTransition:420,436）全走 series.getModel(...)。
+		// 所以那条断言钉的是个死键，给的是虚假的安全感。开关已搬到 series 上（真位置），见下面。
+		// 刻意不再往根 option 写这个键：写了也不生效，还会让人以为它生效。
 		// 刻意**不写** containLabel：它是 echarts 6 的 legacy 开关。
 		// v21 浏览器实测（dist 里跑 echarts 6.1.0）控制台报：
 		//   [ECharts] Specified grid.containLabel but no use(LegacyGridContainLabel); use grid.outerBounds instead.
@@ -356,18 +411,44 @@ export function toEChartsOption(spec) {
 				type: 'bar',
 				// 没有 name 时 tooltip 里的 seriesName 是 undefined，会直接印出「undefined: 300」
 				name: y.name || '',
-				barMaxWidth: 28,
+				// 柱宽跟着类目槽位走而不是卡死 28px（v27）。
+				// 选 56% 是为了**跟 DOM 壳对齐**：那边 CSS 写的是 `left:22%; width:56%`，
+				// 而 28px 在 682px / 8 根的容器里只占槽位的 33% —— 两个壳的柱子粗细不一样，
+				// 这在 v26 的「两个壳必须说同一件事」里是个没人钉的缺口（见 chart.spec.js 十六组）。
+				// 另一个副作用是想要的：clone 分裂时 N 份复制品叠在同一位置，柱越窄重叠越糊。
+				barWidth: '56%',
+				/**
+				 * ★ 分裂补间开关。位置必须在 **series** 上（根 option 那个没人读，见上面那段）。
+				 * `divideShape: 'clone'` 是官网那个效果的开关：父柱复制成 N 份再各自长开；
+				 * 默认的 'split' 是把父柱切成几块，观感完全不同。
+				 * 对应关系不靠这里，靠下面每个 data item 的 groupId / childGroupId。
+				 * 跟随 anim.enabled：EMPTY_SPEC 与关动画的大图不该拿到一个开着的开关。
+				 */
+				universalTransition: { enabled: !!anim.enabled, divideShape: 'clone' },
 				data: bands.map((b) => ({
 					value: b.value,
 					// itemId 是数据身份，也是壳层回传点击时的主键（见 pickBand）
 					itemId: b.key,
 					drillable: b.drillable,
+					// 组身份（v27）：groupId = 我在哪个父实体下（整层同一个值），
+					// childGroupId = 我裂开后是哪一层（只有可下钻的柱子非空）。
+					// 两者都必须是字符串而不是 undefined：键消失 = 往返不丢字段这条不变量被破，
+					// 而 echarts 那侧拿到 falsy 会静默退回按下标配对。
+					groupId,
+					childGroupId: typeof b.childGroupId === 'string' ? b.childGroupId : '',
 					// 跟着 data item 而不是开自定义 option 字段：
 					// data 上的未知字段会被 echarts 原样放进 params.data，这是官方支持的带法
 					unit,
 					// 显示文本也在数据里：tooltip 在壳里拼，拿不到聚合口径（见 fmtValue）
 					text: fmtValue(b.value, unit),
-					hl: b.drillable ? { opacity: 1 } : { opacity: 0.55 }
+					/**
+					 * 可点性提示（v27 改）。这里曾经写的是 `hl: { opacity: 1 / 0.55 }`，而**全仓没有任何地方读它**
+					 * —— 与上一轮那个根级 universalTransition 同一类错：断言钉着它、图上根没效果。
+					 * 现在直接写 echarts 真读的 `itemStyle`，而且用**描边而不是透明度**：
+					 * clone 分裂靠 `approxOpacity = 1-(1-α)^(1/N)` 还原叠加色，
+					 * 父柱自带 α<1 会让 N 份复制品越叠越透，所以动画期间的透明度必须留给库自己算。
+					 */
+					itemStyle: b.drillable ? {} : { borderColor: '#b9c4d6', borderWidth: 1, borderType: 'dashed' }
 				})),
 				emphasis: { focus: 'none' }
 			}
@@ -452,23 +533,35 @@ export function toDomBars(spec) {
 
 /**
  * 允许逐柱过渡吗 —— 只有**同一批实体且同序**才允许。
- * 注意它描述的是「数据层有没有 morph 资格」，不是「echarts 一定会补间」：
- * 壳当前走 notMerge=true 整图替换，所以这句话在动画层面仍待真机确认。
+ * ⚠ v27 把语义收窄回这一种：下面 morphState 多了一个 'divide' 态，
+ * 但 'divide' 不是「逐柱」而是「一对多」，不能把它塞进这个函数里冒充同一个意思。
+ * 所以这个函数仍是 `=== 'same'`，要连分裂一起算的调用方请用 morphState。
  */
 export function canMorph(prev, next) {
 	return morphState(prev, next) === 'same'
 }
 
 /**
- * 两批柱子的实体关系，三态而不是布尔。
+ * 两批柱子的实体关系。v27 起是四态。
  * 以前只有 canMorph 一个布尔，导致「换 Y 列」这种**实体没变、只是排序变了**
  * 的情况被归进「实体集变了 → 只能整层推进」—— 那是错的叙述，实体集明明一模一样。
- * @returns {'same'|'reorder'|'different'}
+ * @returns {'same'|'reorder'|'divide'|'different'}
  */
 export function morphState(prev, next) {
 	if (!prev || !next || prev.type !== next.type) return 'different'
 	const a = prev.bands || []
 	const b = next.bands || []
+	/**
+	 * ★ 父子分裂（v27）。它必须放在长度比较**之前**：
+	 * 下钻前后的柱数几乎必然不同（3 个大区 → 11 个城市），先比长度就永远走不到这一支，
+	 * 然后这个态会退化成 'different' —— 而那恰好是分裂补间需要它被识别出来的唯一场景。
+	 * 判据是两侧的组身份对得上：next 整层挂在 prev 某一根的 childGroupId 上。
+	 */
+	if (b.length > 0 && next.groupId != null && next.groupId !== '') {
+		for (let i = 0; i < a.length; i++) {
+			if (a[i].childGroupId && a[i].childGroupId === next.groupId) return 'divide'
+		}
+	}
 	if (a.length !== b.length) return 'different'
 	let ordered = true
 	for (let i = 0; i < b.length; i++) if (a[i].key !== b[i].key) ordered = false

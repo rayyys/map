@@ -129,9 +129,15 @@ WEEKLY_REPORT_MD（3538 行 / 190KB 本地 mock，零请求）
 
 v16 那次改判（从「自己画」改成「用 ECharts」）能只改壳不动语义，靠的就是这层。
 `spec → option` 是一个函数，投影换掉就行；退回 DOM/SVG 也只需重写 `lab.vue` 那个 renderjs 块。
-**但这句话只有在「spec 里存的是语义而不是 echarts 的参数名」时才成立**，所以 `series[0].data[].hl`
-这种一眼看上去像 echarts 的字段是刻意留在 data item 上的（它是「这根柱该不该压暗」的语义，
+**但这句话只有在「spec 里存的是语义而不是 echarts 的参数名」时才成立**，所以 `data[].drillable`
+这种一眼看上去像 echarts 的字段是刻意留在 data item 上的（它是「这根柱能不能点」的语义，
 DOM 壳一样能用），而 `universalTransition`、`grid.containLabel` 这些纯 echarts 概念只能出现在投影函数里。
+
+⚠ v27 抓到一个这句话的反例：以前 data item 上还挂着一个 `hl: { opacity }`，注释写得漂亮
+（「这根柱该不该压暗」的语义，DOM 壳也能用），而**全仓没有任何一行代码读它**——
+DOM 壳的压暗其实来自 `lab.vue` 的 CSS `.bars-bar.dim`，echarts 壳里根本没生效。
+「语义字段留在 spec」和「凭想象造一个语义字段」的差别只能靠**逐个 grep 读取点**来验，
+已改成投影直接输出 echarts 真读的 `itemStyle`（描边，不用透明度，原因见 5.6）。
 
 ⚠ **这句话在 v25 之前只是设计意图**：`spec → option` 这条路真跑过，而「退回 DOM 画」那个备用壳**一行也没写过**。
 **v26 已把它补成代码**：`toDomBars(spec)`（`chart.js`）+ `lab.vue` ⑤ 段的壳开关。现在这句话从「我保证能退」
@@ -235,29 +241,40 @@ axisLabel: Object.assign({ fontSize: 10 }, unit ? { formatter: '{value}' + unit 
 ### 5.2 数据身份挂在 data item 上
 
 ```js
-data: bands.map((b) => ({ value: b.value, itemId: b.key, drillable: b.drillable, unit, text: fmtValue(b.value, unit), hl: ... }))
+data: bands.map((b) => ({ value: b.value, itemId: b.key, drillable: b.drillable, unit, text: fmtValue(b.value, unit), groupId, childGroupId, itemStyle }))
 ```
 
 刻意不开一个自定义顶层字段（`_unit` 之类），而是把东西塞进 data item。
 理由不是省地方：echarts 承诺 **`params.data` 原样回传**，这是官方支持的带法；
 自定义顶层字段会不会被 `setOption` 合并掉，是库行为而不是我的语义。
 
-### 5.3 `universalTransition: { enabled: false }`
+### 5.3 `universalTransition` 开在 **series** 上，而且要先注册 feature（v27 整节重写）
 
-下钻是「一根柱裂成十一根」，实体集整个换掉了。开 morph 的话 echarts 会尽力找相似图形补间，
-于是**动画把「华东」长成「宁波」** —— 画面好看，语义在说谎，且不报错。
-所以这里显式关掉，而「能不能补间」这个判断交给 `morphState()` 在**逻辑层**给出，用文字显示在 UI 上（第八节）。
+v16~v26 这里写的是 `universalTransition: { enabled: false }`，理由那句「下钻会把华东长成宁波、
+动画在说谎」**在当时的前提下是对的**，但前提本身错了：会说谎不是因为开了 morph，
+而是因为**数据里没有组身份**，库只能靠图形相似度去猜。补上身份之后，分裂是有依据的，不说谎。
 
-### 5.4 `notMerge: true`，并承认它的代价
+官网那种「一根裂成 N 根」的补间需要四个条件同时成立，少一个都看不到动画（而且不报错）：
+
+1. **feature 必须显式注册**：`echarts.use([UniversalTransition, ...])`。它不在 BarChart/Grid 的依赖里，
+   漏了就是「配置全对但画面不动」。
+2. **开关在 `series[0].universalTransition` 上**。⚠ 根 option 上那个同名键在 6.1.0 里**没有任何读取点**
+   （全仓唯一读它的是 `model/Series.js:447`，取的是 series 级），而 v21~v26 的断言钉的正是根级那个——
+   **死键断言给的是虚假安全感，比没有断言更糟**。
+3. **数据要带组身份**：父层那根带 `childGroupId`（我裂开是哪一组），子层每根带 `groupId`（我来自哪一组）。
+   取值链是 `encode 通道 → rawDataItem.groupId/childGroupId → series.dataGroupId || data.getId(i)`，
+   我们走第二级，所以不用改成官网那种四列 `dimensions`/`encode` 形态。
+4. **不能整层重建**（见 5.4）。
+
+### 5.4 `setOption(opt, { replaceMerge: [...] })`：补间与「类目不残留」这对矛盾的解
 
 ```js
-this.chart.setOption(opt, true)
+this.chart.setOption(opt, { replaceMerge: ['series', 'xAxis', 'yAxis'] })
 ```
 
-下钻换了实体集合必须整图替换。留着 merge 会把上一层的类目残在 X 轴上 —— 那是**数据错**不是显示错。
-代价是同一批实体换 Y 列时柱子会「重生」而不是补间，
-所以 UI 那句文案只能写「同批同序 → 有逐柱过渡资格」，**不能写「正在补间」**。
-这条边界要到真机上用眼睛看才能定论，属于第十二节里的欠账。
+以前是 `setOption(opt, true)`（notMerge），因为纯 merge 会把上一层的类目残在 X 轴上——那是数据错。
+但 notMerge 同时把组件实例也销毁了，transition 就没有可补间的对象。
+`replaceMerge` 正好给得起两边：列出的组件**整层真替换**（所以类目不残留），而实例还在（所以有补间）。
 
 ### 5.5 顺手记两条 echarts 6 的实测差异
 
@@ -271,6 +288,40 @@ this.chart.setOption(opt, true)
 
 ★ 一句：跨层序列化这条边界上的正确姿势是 —— **把「必须是纯数据」写成断言，再在壳里放一个反查函数兜底**。
 只写纪律不写反查，纪律会在某次「加个 formatter 方便一下」的提交里无声消失。
+
+### 5.6 补间观感的账：官网丝滑而它割裂，差在哪（v27 浏览器实测）
+
+动画接通后用户反馈：「现在有动画了，但多合一的时候有一种割裂的感觉」。
+查下来**不是某个开关接错了**，而是我们把一个为「3 根宽柱 + 500ms + 全层可下钻」设计的动画，
+搬进了「8→11 根窄柱 + 260ms」的场景。源码上的两个关键事实：
+
+- `morphTransitionHelper.js:92-101`：`divideShape: 'clone'` 就是把父柱 `clonePath` **N 份、全部叠在同一位置**，
+  靠 `approxOpacity = 1-(1-α)^(1/N)` 还原叠加色。N 从 3 涨到 11，重叠阶段就从「注意不到」变成「一根柱在抖」。
+  **同理，父柱自己不能带 α<1**，否则 N 份复制品越叠越透 —— 这就是 3.2 那条把压暗改成描边的原因。
+- `universalTransition.js:222-223 / 235`：**两个方向都支持**——下钻用 `old.childGroupId ↔ new.groupId`，
+  退层用 `old.groupId ↔ new.childGroupId`。我们的数据两边都带，所以退层也在补间。
+  但 `morphState()` 只写了单向判据，于是退层它判 `different`，页面文案写「实体集无关」，
+  而库里正在跑 488ms 的合并——**文案在说谎，第五态 `merge` 待补**（记在 todo-v3）。
+
+**取证方法（这套方法比结论值钱）**：
+
+1. 前两轮取证全失败，两个原因：子代理用 `dispatchEvent` **合成事件**（zrender 不认），以及页面没滚动
+   （`rect.top` 是 5594，点到视口外）。破法：**不要碰 canvas**——页面本来就有两个带真 DOM 监听的下钻入口：
+   `.tr.drillable`（表格行走 `onRow`）与 `.chart-back`（退层）。退层方向正好是本次要验的那个。
+2. 在 `setOption` 之前先装 rAF 采样器，对 canvas `getImageData` 统计墨量：
+
+| 方向 | 静止 ink | 起点 | 峰值 | 终值 | 时长 |
+|---|---|---|---|---|---|
+| 下钻 1→N | 1529 | **585**（骤降 38%）| 2579（170%）| 1541 | 502ms |
+| 退层 N→1 | 1541 | 1491（几乎不降）| **2544（165%）** | 1529 | 488ms |
+
+   退层曲线那个 165% 的超射就是割裂的实体：**合并中途画面上同时有两批图形在叠加**
+   （正在消散的子柱 + 正在成形的父柱复制品），而不是「N 根汇成 1 根」。
+
+⚠ **一条用坏了的判据要收回**：spike 阶段用过的「x 坐标离散度（12 个分桶里几桶有墨）」
+在这个页面是**惰性的**——柱子本来就铺满全宽，实测 `cols` 全程恒为 12，帧帧全中。
+它当时能区分「3 个父位置→7 个子位置」，到 8→11 根这里既不能证明也不能否证分裂。
+**判据不随场景迁移，每个场景得重新量它的分辨力。**
 
 ## 六、点击回查：为什么不能只信 `dataIndex`
 
@@ -411,7 +462,7 @@ try { if (this.chartOption) this.apply(this.chartOption, null, this.$ownerInstan
 | 全量解析耗时 | **5–12ms**（断言阈值 300ms） | `npm run check:bigdoc` 那一行，或 `node scripts/probe-bigdoc.mjs` |
 | 单层折叠 | 143 行 → 11 柱、104 行 → 8 柱、130 行 → 10 柱 | 第二节那些数是临时脚本跑的（脚本已删），`node -e` 直接调 `buildBar` 即可复现 |
 | `#chart-dom` 高度 | 420rpx（必须显式，否则 init 不报错但画不出来） | `lab.vue` 845–851 行 |
-| 阈值 | `MAX_ANIM_BANDS` 40、`duration` 260ms、`stagger` 15ms、`barMaxWidth` 28 | `chart.js` |
+| 阈值 | `MAX_ANIM_BANDS` 40、`duration` 500ms、`stagger` 15ms（**壳未消费**）、`barWidth` `'56%'` | `chart.js` |
 
 ⚠ 行数口径：按 `Get-Content -Encoding UTF8` 的 `.Count`（等价于 LF 数）。
 **PowerShell 5.1 不带 `-Encoding UTF8` 时会按 ANSI/cp936 读，静默合并行**（同一份 md 少 36 行且不报错），
@@ -478,9 +529,11 @@ try { if (this.chartOption) this.apply(this.chartOption, null, this.$ownerInstan
 
 1. **App 真机三件零证据**：`echarts.init` 起不起来、`:change:prop` 首绘走哪条路、`callMethod` 通路。
    H5 走的是浏览器 DOM，不能替代这一条。
-2. **点击下钻连浏览器都没实测触发过一次**：两轮 H5 截图的 `pickText` 都停在「dataIndex 未触发」。
-   `pickBand` 的语义有 6 条断言兜着，但**壳 → 逻辑层那一段的实际通路未验**。
-3. **`notMerge` 下的动画表现**：`morphText` 只说「有资格」。同批换列时到底是补间还是重生，要眼睛看。
+2. **canvas 里的柱子被真实点击仍未验**：v27 浏览器取证走的是 DOM 入口（`.tr.drillable` → `onRow`），
+   它验证了「下钻能触发、补间会跑」，但**没有验证 canvas 命中那一段**（`pickBand` → `callMethod`）。
+   合成事件在 zrender 上无效，所以这一条只能真机手指点一次才能结。
+3. **同批换列到底是补间还是重生：仍未单独量过**。v27 量的是下钻/退层两个方向（都真补间，~490ms）。
+   `morphText` 那句「有逐柱过渡资格」依旧不能读成「正在逐柱补间」。
 4. **只做了柱状**。原计划的 `inferChartSpec`（由表推图类型）只交付了一半，
    图类型由方案 A（` ```chart ` 围栏声明）交给后端/Agent 决定。多系列（数值列 ≥ 2）故意没做 ——
    它会把 `dataIndex → bands` 的回查复杂化，而回查正是最容易出静默错的地方。
@@ -616,7 +669,9 @@ uni-app 两套 canvas API（`canvas-id` + `createCanvasContext` 旧 / `type="2d"
 
 - **换成别的图表库 / 退回 DOM 画**：只改 `toEChartsOption` 和壳。**DOM 这一支 v26 已经写好了**（`toDomBars`），
   定案只要把 `lab.vue` 的 `chartShell` 默认值改成 `'dom'` 并删掉 renderjs 块。`spec` 的字段字典（第四节）与 111 条断言不动。
-  注意 `data item` 上的 `hl` / `text` 是**语义**而不是 echarts 参数，两个壳用的是同两个字段（已有断言钉住）。
+  注意 `data item` 上的 `drillable` / `text` 是**语义**而不是 echarts 参数，两个壳共用它们。
+  ⚠ 但可点性提示的具体实现两个壳不同（DOM 走 CSS 描边、echarts 走 `itemStyle`），
+  而且以前这里写的 `hl` 是个全仓零读取点的死键（见 3.2），现在靠第十六组的跨壳一致断言钉着。
 - **加折线（时间维度）**：先决定它走不走「实体 = 一根柱」这个折叠语义。`x.kind === 'time'` 已经预留了分类，
   但 `bands` 的形状是按实体设计的；按时间画需要 `bands` 换成有序点位，那会破坏 `pickBand` 的「身份回查」，
   必须一起想清楚点击落在哪。
