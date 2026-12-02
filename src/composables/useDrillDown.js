@@ -8,7 +8,9 @@
  * - drill.js：**靠小标题表达归属**。子层 = 与行首列同名的 section，索引是「标题 → section」。
  * - 本文件：**靠 parent 字段表达归属**。索引是「parent → 子行数组」，一次建表，O(1) 取子级。
  * 后者更接近正式项目该有的形态（前提是后端肯给 parent 列），前者只在文档已经写好层级标题时可用。
- * 两者共用 `normLabel` 做归一化，所以「表里写深圳市、标题是深圳」这种对不上的情况行为一致。
+ * 归一化用的 `normLabel` 本文件自带一份（不 import drill.js），层级模型本身仍是两套。
+ * 之所以「表里写深圳市、标题是深圳」这种两边行为还能一致，靠的不是共用文件而是
+ * check:port 里那组跨侧等价断言 —— 副本分叉会红，不会静默。
  *
  * ⚠ 三条判据都写在纯函数里而不是组件里，因为它们错了**不报错、不崩，只是数据在说谎**：
  * 1. 根节点判据 = 「当过别人爹、自己不是任何人的儿子」。文档开头那个不带表的封面标题
@@ -21,8 +23,52 @@
  */
 
 import { computed, ref } from 'vue'
-import { normLabel } from '../utils/drill.js'
-import { fmtValue } from '../utils/chart.js'
+// 刻意不 import ../utils/drill.js 与 ../utils/chart.js：lab2 侧要完全自包含。
+// 那边真正用得到的层级模型（drill.createDrill、chart 的 spec 投影）本来也没引，
+// 借的只有下面三个十几行的纯函数，现在各自实现一份。
+
+/* ---------------- 本地实现（src/utils/drill.js、chart.js 的刻意副本）----------------
+ * ⚠ 「复制就会分叉」这条风险没有消失，只是换了保证方式：
+ * scripts/check-port.mjs 对 normLabel / fmtValue / pickBand 各有一组等价断言，
+ * 同一批样本分别喂两边实现，输出不等就红。改任何一边后请跑 `npm run check:port`。
+ */
+
+/**
+ * 行标签 / 小标题归一化 —— 父子精确匹配不中时的兜底键。
+ *
+ * 为什么必须有它：表格行写「深圳市」而子层标题写「深圳」，或者反过来；
+ * 也可能带空格、全角括号。所以必须有归一化，也必须让 UI 说清「这次是靠归一化对上的」——
+ * 归一化匹配是**妥协而非正确**，一旦将来出现「广东省」和「广东店」就会被误并。
+ *
+ * @param {string} s 行标签或小标题
+ * @returns {string} 归一化后的键
+ */
+export function normLabel(s) {
+	let t = String(s == null ? '' : s)
+		.trim()
+		.toLowerCase()
+		.replace(/\s+/g, '')
+		.replace(/[（(].*?[)）]/g, '') // 去掉「杭州（本部）」这类括注
+	// 只在长度 > 2 时削掉行政后缀，避免「沙市」「JS市」被削空
+	if (t.length > 2) t = t.replace(/[省市区县]$/, '')
+	return t
+}
+
+/**
+ * 数值的显示文本 —— 为什么写在数据层而不是组件里：组件只能套通用规则，
+ * 而「这一列该留几位」是数据语义（率值留两位、千级整数加千分位、null 得写成 —）。
+ * 同一列在轴上、柱顶标签上、明细表里必须是同一套口径，否则看着就是 bug。
+ * 注意它只用于显示，`value` 本身不动（柱高要精度，断言钉的也是 value）。
+ */
+export function fmtValue(v, unit) {
+	if (v == null || !isFinite(v)) return '—'
+	const a = Math.abs(v)
+	// ≥ 1000 当整数级：取整加千分位；否则最多留 2 位小数（尾随 0 去掉）
+	const s = a >= 1000
+		? String(Math.round(a)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+		: String(Number(a.toFixed(2)))
+	return (v < 0 ? '-' : '') + s + (unit || '')
+}
 
 /** 值相同的排稳定序时用原名，避免同一层每次重排（Vue 的 key 会跟着抖） */
 function byValueDesc(a, b) {
@@ -258,7 +304,7 @@ export function toBarOption(data, opt = {}) {
 					universalTransition: { enabled: !!opt.morph, divideShape: 'clone' },
 					data: rows.map((r, i) => ({
 						value: nums[i],
-						// key 给 pickBand 当身份用（下标在图重绘完成前不可信，见 chart.js pickBand 的说明）
+						// key 给 pickBand 当身份用（下标在图重绘完成前不可信，见本文件末尾 pickBand）
 						itemId: r.name,
 						drillable: !!r.drillable,
 						text: shown[i],
@@ -428,8 +474,21 @@ export function useDrillDown(source, options = {}) {
 }
 
 /**
- * 点击载荷 → 具体某一行。直接复用 chart.js 的 pickBand（同一份判据、同一批断言）：
- * 它优先认 itemId（数据身份），下标只作兜底，因为「spec 改了但图还没重绘」的窗口里
- * 回传的下标属于旧图 —— 按它取会取到另一个实体，而且不报错。
+ * 点击载荷 → 具体某一行。
+ * 为什么不能只信 dataIndex：从改数据到图重绘完成之间有一个窗口，
+ * 期间用户点的还是旧图，回传的下标却会被拿去查新数据 ——
+ * 结果是「点杭州、进了宁波」这种不报错的数据错。
+ * key / itemId 是数据身份：它在当前 rows 里找不到，说明图还停在上一层，
+ * 此时按 i 取会取到另一个实体，所以宁可返回 null 让调用方明确拒接。
+ * （与 src/utils/chart.js 的同名函数是刻意副本，等价性由 check-port 断言核对。）
  */
-export { pickBand } from '../utils/chart.js'
+export function pickBand(bands, payload) {
+	if (!Array.isArray(bands)) return null
+	// 注意用 == null 而不是先判 typeof：`typeof null === 'object'`，
+	// 先走 typeof 会把 null 当对象直接交给下面的 p.key —— 断言集就是这么抓出它的
+	const p = payload == null ? {} : typeof payload === 'object' ? payload : { i: payload }
+	if (p.key != null && p.key !== '') {
+		return bands.find((b) => b && b.key === p.key) || null
+	}
+	return typeof p.i === 'number' ? bands[p.i] || null : null
+}

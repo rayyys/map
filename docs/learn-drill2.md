@@ -4,8 +4,8 @@
 
 | 文件 | 行数 | 职责 |
 |---|---|---|
-| `src/composables/useMarkdownParser.js` | 346 | Markdown → 表格 → 扁平 rows（拦 table token） |
-| `src/composables/useDrillDown.js` | 435 | 扁平行 → 树 → 路径栈 → ECharts option |
+| `src/composables/useMarkdownParser.js` | 429 | Markdown → 表格 → 扁平 rows（拦 table token） |
+| `src/composables/useDrillDown.js` | 494 | 扁平行 → 树 → 路径栈 → ECharts option |
 | `src/components/drill-chart/DrillChart.vue` | 349 | uni-echarts 组件壳：provide / 容器 / 点击 / dispose |
 | `src/pages/lab2/lab2.vue` | 438 | 页面集成：换文档、换指标列、明细表、诊断区 |
 | `src/mock/drill-tree.md` | 139 | 测试文档（11 张表 = 10 数据 + 1 附录，52 行，3 层可钻，5,975 字节） |
@@ -379,10 +379,79 @@ renderjs 路线跨「逻辑层 → 视图层」有序列化，函数会被**静�
    最终只该留一个。留哪个是 T4.4/T4.5 的既有议题，本文不新增结论，只补一条：
    **uni-echarts 让"组件化"与"option 带函数"这两件事第一次同时成立**，
    这是它在选型桌上唯一新增的筹码。
+   再补一条本轮定的边界：两边的代码已做到**运行时零耦合**（见第十节），
+   所以"并存"的成本现在只剩体积与人的注意力，不再只剩"改一边会不会弄坏另一边"。
 
 ---
 
-## 十、自查题（能答上再说这条路走稳了）
+## 十、lab 与 lab2 的边界：复制，而不是共享
+
+用户定的边界是一句话：**「不要参合，如果存在代码复用就直接复制。」** 这一节记下它
+落地时改了什么、以及这个决定真正的风险在哪 —— 因为"复制"听起来像退步，它确实有代价。
+
+### 改之前的四处耦合
+
+| 引用点 | 原本引的 | 现在 |
+|---|---|---|
+| `useMarkdownParser.js` | `import { inferAgg, toNumber } from '../utils/mdparse.js'` | 本文件内两份副本 |
+| `useDrillDown.js` | `import { normLabel } from '../utils/drill.js'` | 本文件内一份副本 |
+| `useDrillDown.js` | `import { fmtValue } from '../utils/chart.js'` | 本文件内一份副本 |
+| `useDrillDown.js` | `export { pickBand } from '../utils/chart.js'` | 本文件内一份副本，re-export 撤掉 |
+
+改完之后 lab2 侧对 `src/utils/**` 的 **import 是 0 条**（源码里还剩几处路径名，全在注释里，
+守卫是 `stripComments` 之后再匹配 `from '...utils/...'`，所以两者分得开）。lab 侧一行没动：
+`git diff --stat -- src/utils src/pages/lab` 为空。
+
+层级模型本来就没共享，这次也没动：lab 的 `createDrill`（靠小标题表达归属）与 lab2 的
+`buildTree`（靠 parent 列）仍是两套；解析也是两套（`mdparse.parse` 的手写 tokenizer vs marked 的 renderer）。
+
+### 复制的代价，以及把它买回来的那条断言
+
+五份副本里 `toNumber` 与 `inferAgg` 是**带坑库的**：锚定正则、文本列名黑名单、
+ratio 不等于百分数，每一条都是实测换来的。共享时它们由同一个文件保证一致；复制之后，
+「以后有人只改一边」会让两个台子对同一份 md 算出两种口径，而**两边的断言各自都会绿**——
+这类错不报错、不崩，只是数字在说谎。
+
+所以复制能成立的前提是：**分叉必须有一条会红的断言盯着**。`check-port.mjs` 的三·d 一节就是为它加的 7 条：
+
+- 2 条结构位：两个 composable 的源码里不得再出现 `from '.../utils/...'`（把耦合接回去是零成本的，得有人拦）；
+- 5 条等价位：同一批样本（`toNumber` 24 个、`inferAgg` 一张 7 列表、`normLabel` 16 个、
+  `fmtValue` 13 组、`pickBand` 12 种载荷）分别喂两侧实现，逐个输出必须相等。
+
+为了让等价断言能直接调，副本函数都带了 `export` —— 这是**为断言可见而付的价格**，不是给业务用的 API。
+改完任何一侧后跑 `npm run check:port`（基线 91 / 0）。
+
+### 反向验证：6 个变异
+
+新写的守卫必须先证明它不是空断言（本仓库的既有纪律）。每个变异只注入一处、跑完立即还原，
+脚本开头先验基线全绿：
+
+| 注入的变异（只改 lab2 侧副本） | 精确打红的那条 | detail 露出的差异 |
+|---|---|---|
+| `toNumber` 去掉 `^ $` | ★ 副本等价 toNumber | `"1e3"`→null / `{value:1000}`；`"2."`→null / `2` |
+| `inferAgg` 把黑名单短路成 `false` | ★ 副本等价 inferAgg | 「日期」列 `label` → `sum` |
+| `normLabel` 去掉 `length > 2` | ★ 副本等价 normLabel | 「沙市」→「沙」、「省」→「」 |
+| `fmtValue` 千分位阈值 1000 → 100 | ★ 副本等价 fmtValue | `999.995` → `"1000"` / `"1,000"` |
+| `pickBand` 丢掉 `typeof p.i === 'number'` | ★ 副本等价 pickBand | `{i:'0'}` → `null` / 命中 `a` |
+| 在 `useMarkdownParser.js` 里接回 `import ... '../utils/mdparse.js'` | ★ 结构位（等价位全绿） | `接回去了：from '../utils/mdparse.js'` |
+
+最后一行是这节最有信息量的一条：**结构闸与等价闸相互独立** —— 把 import 接回去时行为完全正常
+（接的是个别名，副本仍在生效），只有结构位会红。少写这一条，"零耦合"这件事就没有任何守卫。
+
+跑这份表时先踩到了自己脚本里的一个坑，值得记：**脚本只在循环结束后统一还原文件**，
+于是"不碰 mp 文件"的那几个变异会带着上一个变异（inferAgg 短路）的残留跑出幽灵红条，归因虚高。
+改成每轮跑完立即还原 + 开头先验基线，每个变异的红条从 3 条降到干净的 2 条（1 条归因 + 1 条汇总）。
+
+### 这个做法的适用边界
+
+复制而不是共享，值得做的条件是：被复制的东西**小且稳定**（这里最长的 `inferAgg` 是 31 行），
+且有一条等价断言盯着。反过来，如果哪天这几份副本长到上百行、或者开始互相调用，
+就不该继续复制 —— 那时正确的做法是承认它们是一个共享模块，放进公共目录让两边都依赖它，
+并把这条改判写回本节。副本存在的合理性完全挂在那 7 条断言上，不是挂在"它们很短"上。
+
+---
+
+## 十一、自查题（能答上再说这条路走稳了）
 
 1. `provideEcharts` 那行删掉，页面会报什么、不报什么？为什么"不报错"比报错更危险？
 2. vite 预打包为什么会造出两个 `Symbol`？`optimizeDeps.exclude` 与 `provide:false` 分别管哪件事？
@@ -392,3 +461,5 @@ renderjs 路线跨「逻辑层 → 视图层」有序列化，函数会被**静�
 6. 只 `dispatch('click')` 不派发 `mousedown`/`mouseup`，zrender 会怎样？这对"用脚本验证点击"意味着什么？
 7. `setPlatformAPI` 为什么算全局副作用？本项目现在靠什么避免它伤到 renderjs 路线，这个办法的边界在哪？
 8. 把 lab2 换成 renderjs 壳，`toBarOption` 的返回值里哪些字段必须搬家？哪条既有断言会抓住漏搬？
+9. lab2 现在不 import `src/utils/*`。这个"零耦合"靠哪两条**相互独立**的闸守着？把 import 接回去时，
+   那 5 条等价断言会不会红？为什么？

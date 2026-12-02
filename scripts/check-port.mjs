@@ -482,6 +482,76 @@ try {
 	}
 }
 
+/* ================= 三·d、副本分叉闸（lab2 与 lab 侧的跨侧等价性）=================
+ * lab2 侧刻意不 import src/utils/*，而是把 normLabel / fmtValue / pickBand / toNumber / inferAgg
+ * 各复制了一份（用户定的边界：两个台子不要参合）。运行时零耦合换来的风险是**静默分叉**：
+ * 以后有人只改一边，两个台子就会对同一份 md 算出两种口径，而它们各自的断言都会绿。
+ * 所以这一节把同一批样本分别喂两侧实现、逐个比输出 —— 这才是「复制」能成立的前提。
+ * 它红的时候不要直接删断言：要么把两边改回一致，要么承认分叉并在此写明为什么允许。
+ */
+try {
+	const mdOld = await importMod('src/utils/mdparse.js')
+	const drOld = await importMod('src/utils/drill.js')
+	const chOld = await importMod('src/utils/chart.js')
+	const mpNew = await importMod('src/composables/useMarkdownParser.js')
+	const ddNew = await importMod('src/composables/useDrillDown.js')
+	const same = (x, y) => JSON.stringify(x === undefined ? '__undef__' : x) === JSON.stringify(y === undefined ? '__undef__' : y)
+
+	// 0) 结构位：lab2 的运行时不得再 import utils（把耦合接回去是零成本的，所以必须有人拦）
+	for (const f of ['src/composables/useMarkdownParser.js', 'src/composables/useDrillDown.js']) {
+		const code = stripComments(readFileSync(rel(...f.split('/')), 'utf8'))
+		const back = code.match(/from\s+['"][^'"]*utils\/[^'"]*['"]/g) || []
+		push('静默位', `★ ${f.split('/').pop()} 不得 import src/utils/*（lab 与 lab2 运行时零耦合）`,
+			back.length === 0, back.length ? `接回去了：${back.join(' ; ')}` : '')
+	}
+
+	// 1) toNumber：锚定的那串正则一旦只改一边，列类型判定就会分叉（静默错，不报错不崩）
+	const NUM_S = ['1,240', '96.0%', '0.96', ' 42 % ', '-0.75%', 'W38', '1号仓', '20260101', '.5', '+3.25',
+		'—', '-', 'N/A', '', '   ', null, undefined, '1e3', '¥28.6', '3,590.2', 'NaN', 'abc', '2.', '0']
+	const numDiff = NUM_S.filter((s) => !same(mdOld.toNumber(s), mpNew.toNumber(s)))
+	push('静默位', '★ 副本等价：toNumber 两侧对 24 个样本输出逐个相等', numDiff.length === 0,
+		numDiff.length
+			? `分叉样本：${numDiff.map((s) => `${JSON.stringify(s)}→旧${JSON.stringify(mdOld.toNumber(s))}/新${JSON.stringify(mpNew.toNumber(s))}`).join(' ')}`
+			: '')
+
+	// 2) inferAgg：名称黑名单与 ratio 三档判定，两边算出不同 agg 时同一份 md 会有两种口径
+	const T_EQ = {
+		columns: ['实体', '订单数', '完成率', '客单价', '日期', '周次', '备注'],
+		rows: [
+			['华东', '1,240', '96.0%', '62.7', '20260101', 'W38', '正常'],
+			['华南', '980', '95.9%', '58.4', '20260108', 'W39', '—'],
+			['华北', '-', '94.2%', '71.0', '20260115', 'W40', '含退货']
+		]
+	}
+	push('静默位', '★ 副本等价：inferAgg 两侧对同一张 7 列表的 agg 完全一致',
+		same(mdOld.inferAgg(T_EQ), mpNew.inferAgg(T_EQ)),
+		`旧=${JSON.stringify(mdOld.inferAgg(T_EQ).map((c) => c.agg))} 新=${JSON.stringify(mpNew.inferAgg(T_EQ).map((c) => c.agg))}`)
+
+	// 3) normLabel：削后缀那条长度闸（>2）最容易被“简化”掉
+	const NL_S = ['深圳市', '深圳', '杭州（本部）', '杭州(本部)', ' 宁夏 ', '沙市', 'JS市', '广东店',
+		'内蒙古', '北京市(朝阳)', null, '', '   x   ', '华东 大区', '省', '自治区']
+	const nlDiff = NL_S.filter((s) => drOld.normLabel(s) !== ddNew.normLabel(s))
+	push('静默位', '★ 副本等价：normLabel 两侧对 16 个样本输出逐个相等', nlDiff.length === 0,
+		nlDiff.length ? `分叉样本：${nlDiff.map((s) => `${JSON.stringify(s)}→${JSON.stringify(drOld.normLabel(s))}/${JSON.stringify(ddNew.normLabel(s))}`).join(' ')}` : '')
+
+	// 4) fmtValue：千分位与小数位只改一边，图与表会印出两个数字
+	const FV_S = [[null, '%'], [undefined, ''], [1240, '单'], [-0.962, '%'], [0.965, '%'], [3590.2, '元'],
+		[NaN, '%'], [Infinity, ''], [-12345, ''], [0.5, ''], [1000.4, ''], [999.995, ''], [0.001, '%']]
+	const fvDiff = FV_S.filter(([v, u]) => chOld.fmtValue(v, u) !== ddNew.fmtValue(v, u))
+	push('静默位', '★ 副本等价：fmtValue 两侧对 13 组数值输出逐个相等', fvDiff.length === 0,
+		fvDiff.length ? `分叉样本：${fvDiff.map(([v, u]) => `${v}/'${u}'→${JSON.stringify(chOld.fmtValue(v, u))}/${JSON.stringify(ddNew.fmtValue(v, u))}`).join(' ')}` : '')
+
+	// 5) pickBand：它定的是「点哪根柱子算哪个实体」，判据分叉会错得看不见
+	const BANDS = [{ key: 'a' }, { key: 'b' }, null]
+	const PK_S = [null, undefined, 1, 0, 5, -1, { key: 'b' }, { key: 'zz' }, { key: '' }, { i: 2 }, { i: '0' }, {}]
+	const who = (r) => (r == null ? '∅' : String(r.key))
+	const pkDiff = PK_S.filter((p) => who(chOld.pickBand(BANDS, p)) !== who(ddNew.pickBand(BANDS, p)))
+	push('静默位', '★ 副本等价：pickBand 两侧对 12 种点击载荷命中同一个实体', pkDiff.length === 0,
+		pkDiff.length ? `分叉载荷：${pkDiff.map((p) => `${JSON.stringify(p)}→${who(chOld.pickBand(BANDS, p))}/${who(ddNew.pickBand(BANDS, p))}`).join(' ')}` : '')
+} catch (e) {
+	push('静默位', '跨侧等价断言可执行', false, `import 两侧实现失败：${e.message}`)
+}
+
 const LAB = rel('src', 'pages', 'lab', 'lab.vue')
 if (existsSync(LAB)) {
 	const lab = stripComments(readFileSync(LAB, 'utf8'))

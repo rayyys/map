@@ -19,8 +19,11 @@
  *    App 逻辑层是 jscore，没有 document；小程序也没有。
  * 2. **输出普通对象**（可 JSON 往返）：App 端把行数据交给视图层要序列化，所以不返回
  *    函数 / Map / undefined 字段。
- * 3. 数值清洗只走 `mdparse.toNumber` 一个口 —— 两处各写一遍迟早分叉，
- *    而率值静默错 100 倍这条坑（docs/learn-chart.md 第十一节第 14 条）就是分叉的代价。
+ * 3. 数值清洗与列语义**在本文件内自带一份**（见下面「本地数值清洗」一节），不 import
+ *    src/utils/mdparse.js —— lab2 与 lab 页要求运行时零耦合。
+ *    代价是两份实现会分叉，所以那句「两处各写一遍迟早分叉」没有撤销，只是换了保证方式：
+ *    scripts/check-port.mjs 里有一组跨侧等价断言，同一批样本分别喂两边实现，输出必须逐个相等。
+ *    率值静默错 100 倍那条坑（docs/learn-chart.md 第十一节第 14 条）正是分叉不核对的代价。
  *
  * 版本为什么钉 17：marked 从 v12 起把 renderer 签名从 `table(header, body)`（拼好的 HTML 串）
  * 改成了 `table(token)`（结构化 token）。钉 17 才有「拦截 table 类型的 token」这件事，
@@ -31,13 +34,92 @@
 //   import { Marked } from '@/uni_modules/dh-marked'
 import { computed } from 'vue'
 import { Marked } from 'marked'
-import { inferAgg, toNumber } from '../utils/mdparse.js'
+// 刻意不 import ../utils/mdparse.js：lab2 侧要能整包搬走、改这里不会碰坏 lab 页。
+// 需要 mdparse 那两个判据的，在下面自己实现一遍。
 
 /** 「上级/父级」列的列名候选：后端肯给显式层级字段时（对齐口径三选一里的最优解）走这条 */
 const PARENT_COL_RE = /^(上级|父级|父节点|所属|归属|parent)$/i
 
 /** 默认 Y 列的语义优先级：先找名字最像「量」的列，再退回类型推断 */
 const VALUE_COL_RE = /(销售额|营收|金额|订单数|完成数|销量|数量|访问量|指标值)/
+
+/* ---------------- 本地数值清洗（src/utils/mdparse.js 的刻意副本）----------------
+ *
+ * 为什么复制而不共享：用户定的边界是「lab 和 lab2 不要参合」，运行时依赖也算参合。
+ * 复制的真正风险是静默分叉，所以这里不是「复制完就完事」——
+ * scripts/check-port.mjs 有一组**跨侧等价断言**：同一批样本分别喂
+ * mdparse.toNumber/inferAgg 与下面这两份，逐个输出必须相等，否则那条守卫变红。
+ * 同步的保证从「共用一个文件」换成「有一条会红的断言」，这是本节能成立的前提。
+ * 导出这两个函数也是为它服务：不导出，等价断言就只能靠间接行为去猜。
+ */
+
+/**
+ * 单元格 → 数值。
+ *
+ * 三条判据都是测出来的而不是推的：
+ * 1. 千分位先剥掉再匹配，否则 '1,240' 会被正则拦下、当成非数值列；
+ * 2. 匹配必须**锚定**（`^…$`）。非锚定会从 'W38'、'1号仓' 里抠出数字判成数值列，
+ *    于是该列进 sum 分支 —— **不报错、不崩，只是聚合结果在说谎**（大文档实测踩中的）；
+ * 3. '-' / '—' / 'N/A' / 空串一律返回 null，由调用方决定是缺数还是 0。
+ *
+ * ⚠ 带 % 的格子返回的是**统一小数**（'96.2%' → 0.962）并附 ratio 位，
+ *   乘不乘 100 由 ratio 决定，不由列名决定。
+ *
+ * @returns {{value:number, ratio:boolean}|null}
+ */
+export function toNumber(cell) {
+	if (cell === null || cell === undefined) return null
+	const s = String(cell).trim().replace(/,/g, '')
+	if (!s || s === '-' || s === '—' || s === 'N/A') return null
+	const isRatio = s.endsWith('%')
+	const body = isRatio ? s.slice(0, -1).trim() : s
+	// 锚定匹配：允许正负号、小数、小数末尾的 0，不允许任何额外字符
+	if (!/^[+-]?(\d+(\.\d+)?|\.\d+)$/.test(body)) return null
+	const v = Number(body)
+	if (!Number.isFinite(v)) return null
+	return { value: isRatio ? v / 100 : v, ratio: isRatio }
+}
+
+/**
+ * 推断每一列的聚合方式。
+ *
+ * 优先级：**先过文本列名黑名单，再看值形态，最后才看列名关键词**。
+ * 锚定之后仍会出现「日期列的值就是纯数字 20260101」这种形态，那也不能求和，
+ * 所以名称黑名单保留为第一道闸，优先级高于值形态。
+ *
+ * ⚠ `agg: 'ratio'` 只声明一件事：**这列不可求和，要取均值**。
+ *    它推不出「这列是百分数」—— 两个来源（值全带 % / 列名关键词）里只有前者能保证。
+ *    把它等价成 ×100 并标 %，就会把「客单价 62.7 元」画成 6,270%（v24 实际踩过）。
+ *    要分辨就读每格 toNumber() 的 ratio 位，本文件的 cellNum 就是这么做的。
+ *
+ * @returns {Array<{name:string, type:'number'|'label', agg:'sum'|'avg'|'ratio'|'label'}>}
+ */
+export function inferAgg(table) {
+	return table.columns.map((name, ci) => {
+		let numeric = 0
+		let ratio = 0
+		for (const row of table.rows) {
+			const c = toNumber(row[ci])
+			if (!c) continue
+			numeric++
+			if (c.ratio) ratio++
+		}
+		// 允许个别行是空值或「-」，六成以上是数字就算数值列
+		const isNum = table.rows.length > 0 && numeric >= Math.ceil(table.rows.length * 0.6)
+		// 文本性列名直接否决数值判定。toNumber 已锚定，W38/1号仓 不会再误入数值列，
+		// 但「编号」「日期」这类列可能真的全是纯数字（20260101），那也不能求和，
+		// 所以名称黑名单作为第二道闸，**优先级高于值形态**。
+		const isTextField = /(备注|说明|注释|编号|编码|ID|号码|日期|时间|周次|批次|地址|联系人)/i.test(name)
+		let agg = 'label'
+		if (isNum && !isTextField) {
+			if (ratio > 0 && ratio === numeric) agg = 'ratio'
+			else if (/(率|占比|人均|均值|单价|客单|密度|时长)/.test(name)) agg = 'ratio'
+			else if (/(均|平均)/.test(name)) agg = 'avg'
+			else agg = 'sum'
+		}
+		return { name, type: isNum && !isTextField ? 'number' : 'label', agg }
+	})
+}
 
 /** 剥掉行内标记只留文本：**华东** → 华东，`上海` → 上海，[杭州](url) → 杭州 */
 function plainText(s) {
@@ -70,8 +152,8 @@ function countCells(rawLine) {
 }
 
 /**
- * 单元格 → 数值。复用 mdparse.toNumber 的两个理由：
- * 1. 它已经把「千分位 / % / — / N/A / 空 / W38 这种伪数字」测过了（大文档断言盯着），另写一份必分叉；
+ * 单元格 → 数值。踩过的点：
+ * 1. 千分位 / % / — / N/A / 空 / W38 这种伪数字，上面的 toNumber 已经都测过形态；
  * 2. ⚠ 它返回的是**统一小数**（'96.2%' → 0.962），所以这里额外记一个 `pct` 位：
  *    「要不要 ×100、要不要标 %」只由**格子里有没有 %** 决定，不由列名决定 ——
  *    列名判出来的 ratio 只能说「这列不可求和」，把它等价成百分数就会把「客单价 62.7 元」画成 6,270%。
@@ -163,8 +245,9 @@ export function parseMarkdownTables(md) {
 	}
 
 	/**
-	 * 列语义（可不可求和、是数值还是文本）复用 mdparse.inferAgg —— 必须与 lab 页 ④ ⑤ 同一套，
-	 * 否则「同一份 md 在两个页面算出两种口径」这种错根本没有办法发现。
+	 * 列语义（可不可求和、是数值还是文本）走本文件自己的 inferAgg。
+	 * 它与 lab 页那份是两份独立实现，但**判据必须等价** —— 否则「同一份 md 在两个页面
+	 * 算出两种口径」这种错根本没有办法发现。等价性由 check:port 的跨侧断言盯着。
 	 * ⚠ inferAgg 要的是 {columns, rows}，这里已经在 table 对象里了。
 	 */
 	for (const t of tables) t.agg = inferAgg({ columns: t.columns, rows: t.rows })
