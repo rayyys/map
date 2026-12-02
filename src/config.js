@@ -24,3 +24,11 @@ export { URI_SRC } from './utils/constants.js'
  * 发正式包前置 false；彻底清掉还需删 pages.json 里的 lab 注册 + pages/lab 目录。
  */
 export const SHOW_LAB_ENTRY = true
+
+/**
+ * 试验台 lab2 入口开关（基于 Markdown 解析的柱状图下钻，uni-echarts 路线）
+ * 与 SHOW_LAB_ENTRY 同理：真机没有地址栏，靠这个入口才能进 lab2 看效果。
+ * 发正式包前置 false；彻底清掉还需删 pages.json 里的 lab2 注册 + pages/lab2、
+ * components/drill-chart、composables/、mock/drill-tree.* 这几处（清单见 docs/porting-checklist.md）。
+ */
+export const SHOW_LAB2_ENTRY = true

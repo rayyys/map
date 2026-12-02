@@ -11,6 +11,7 @@
     "check:bigdoc": "node --experimental-default-type=module scripts/check.mjs bigdoc",
     "check:providers": "node --experimental-default-type=module scripts/check.mjs providers",
     "check:chart": "node --experimental-default-type=module scripts/check.mjs chart",
+    "check:lab2": "node --experimental-default-type=module scripts/check.mjs lab2",
     "check:port": "node --experimental-default-type=module scripts/check-port.mjs",
     "mutate:providers": "node --experimental-default-type=module scripts/mutate-providers.mjs",
     "mutate:chart": "node --experimental-default-type=module scripts/mutate-chart.mjs",
@@ -65,6 +66,8 @@
     "@dcloudio/uni-mp-xhs": "3.0.0-5030420261029002",
     "@dcloudio/uni-quickapp-webview": "3.0.0-5030420261029002",
     "echarts": "^6.1.0",
+    "marked": "^17.0.2",
+    "uni-echarts": "^2.5.4",
     "vue": "^3.4.21",
     "vue-i18n": "^9.1.9"
   },

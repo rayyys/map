@@ -10,6 +10,16 @@
 			<text class="lab-bar-s">⑤ 下钻柱状图 / 三家唤起 / 断言集</text>
 			<text class="lab-bar-a">›</text>
 		</navigator>
+		<!--
+			试验台 lab2：基于 Markdown 解析的柱状图下钻（uni-echarts 路线）。
+			与上面那条同构不同色 —— 两条入口并存是因为它们是同一个约定的两套壳，
+			需要有人对照着看；开关同样在 config.js（发正式包一行关掉）。
+		-->
+		<navigator v-if="SHOW_LAB2_ENTRY" class="lab-bar lab-bar-alt" url="/pages/lab2/lab2" open-type="navigate">
+			<text class="lab-bar-t">试验台 lab2 · MD 下钻图</text>
+			<text class="lab-bar-s">Markdown → 扁平 rows → 三级柱状图下钻</text>
+			<text class="lab-bar-a">›</text>
+		</navigator>
 		<!-- 消息列表 -->
 		<scroll-view
 			class="msg-list"
@@ -89,7 +99,7 @@
 <script setup>
 import { ref, nextTick } from 'vue'
 import { askAI, chunkify } from '@/utils/ai.js'
-import { SHOW_LAB_ENTRY } from '@/config.js'
+import { SHOW_LAB_ENTRY, SHOW_LAB2_ENTRY } from '@/config.js'
 
 const messages = ref([])
 const draft = ref('')
@@ -196,6 +206,18 @@ messages.value.push({
 .lab-bar-a {
 	font-size: 30rpx;
 	color: #2e6bff;
+}
+/* lab2 入口：只改配色与文案，布局复用 .lab-bar —— 两条入口长得不一样容易被当成同一件事 */
+.lab-bar-alt {
+	background: #eafaf0;
+	border-bottom-color: #c9e8d5;
+}
+.lab-bar-alt .lab-bar-t,
+.lab-bar-alt .lab-bar-a {
+	color: #0f9d58;
+}
+.lab-bar-alt .lab-bar-s {
+	color: #7ba08b;
 }
 .msg-list {
 	flex: 1;

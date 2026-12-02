@@ -237,6 +237,251 @@ try {
 	push('静默位', 'chart.js 可加载', false, e.message)
 }
 
+/* ================= 三·c、lab2（Markdown 解析 → uni-echarts 下钻）的搬运不变量 =================
+ *
+ * 这一节是给 v29 那轮成果上锁的。它要钉的东西有个共同点：**搬漏了不报错，只白屏或只静默**。
+ * 两个真跑出来的运行期故障各占一条 ★：
+ * 1. `injection "Symbol(UniEcharts.echarts)" not found` —— dev 下 vite 把 `uni-echarts/shared`
+ *    预打包成 node_modules/.vite/deps/uni-echarts_shared.js，那份自带一个 Symbol；组件本体走源码
+ *    引另一个 Symbol ⇒ inject 落空 ⇒ setOption 里读 registerPreprocessor 抛错 ⇒ canvas 全透明。
+ *    这条**在 Node 里不可测**（没有 inject 这一步），只能守构建配置文本，见下面那条 ★。
+ * 2. `Maximum recursive updates exceeded` —— 页面表现是「明细表数字全对、但点了不动、面包屑不变」，
+ *    起因是 currentData 的 computed 里回写 pathStack。这条**可以行为测**，所以有那条 ★ 递归回归位。
+ *
+ * 与三/三·b 同样的自律：夹具内联（不 import src/mock/*），能测行为就不测文本。
+ */
+const FIXTURE2 = [
+	'# 全国',
+	'| 大区 | 上级 | 订单数 | 完成数 | 完成率 |',
+	'|:--|:--|--:|--:|--:|',
+	'| 华东 | 全国 | 1,240 | 1,190 | 96.0% |',
+	'| 华南 | 全国 | 980 | 940 | 95.9% |',
+	'',
+	'## 华东',
+	'| 城市 | 上级 | 订单数 | 完成数 | 完成率 |',
+	'|:--|:--|--:|--:|--:|',
+	'| 上海 | 华东 | 700 | 680 | 97.1% |',
+	'| 杭州 | 华东 | 540 | 510 | 94.4% |',
+	'',
+	'### 杭州',
+	'| 站点 | 上级 | 订单数 | 完成数 | 完成率 |',
+	'|:--|:--|--:|--:|--:|',
+	'| 1号仓 | 杭州 | 300 | 291 | 97.0% |',
+	'| 2号仓 | 杭州 | 240 | - | — |',
+	''
+].join('\n')
+
+/* 只有比率列、且格子全带 % 的表：用来钉「量纲由格子决定」这条在 lab2 投影里也成立 */
+const FIXTURE2_RATE = [
+	'# 全国',
+	'| 大区 | 上级 | 完成率 |',
+	'|:--|:--|--:|',
+	'| 华东 | 全国 | 96.0% |',
+	'| 华南 | 全国 | 95.9% |',
+	''
+].join('\n')
+
+/* 列名带「率」但格子不带 % 的表：写成 ×100 就会把 62.7 画成 6,270%（三·b 同一条教训的另一端） */
+const FIXTURE2_FAKE_RATE = [
+	'# 全国',
+	'| 大区 | 上级 | 客单价 |',
+	'|:--|:--|--:|',
+	'| 华东 | 全国 | 62.7 |',
+	'| 华南 | 全国 | 48.3 |',
+	''
+].join('\n')
+
+const LAB2_REQ = [
+	'src/composables/useMarkdownParser.js',
+	'src/composables/useDrillDown.js',
+	'src/components/drill-chart/DrillChart.vue',
+	'src/composables/__tests__/lab2.spec.js'
+]
+for (const f of LAB2_REQ) {
+	const ok = existsSync(rel(...f.split('/')))
+	push('结构', `${f} 存在（lab2 可搬件）`, ok, ok ? '' : 'lab2 这条路线的逻辑件，缺了就没有下钻')
+}
+// 逻辑层纯度同样适用于 lab2：这两个 composable 一旦碰 DOM/uni，App 端 jscore 直接崩
+for (const f of ['src/composables/useMarkdownParser.js', 'src/composables/useDrillDown.js']) {
+	if (!existsSync(rel(...f.split('/')))) continue
+	const code = stripComments(readFileSync(rel(...f.split('/')), 'utf8'))
+	const hits = FORBIDDEN.filter(([re]) => re.test(code)).map(([, d]) => d)
+	push('纯度', `${f.split('/').pop()} 零 DOM / 零 uni 依赖`, hits.length === 0, hits.length ? `命中：${hits.join('、')}` : '')
+}
+
+let lab2Ran = true
+try {
+	const mp = await importMod('src/composables/useMarkdownParser.js')
+	const dd = await importMod('src/composables/useDrillDown.js')
+
+	// 1) 自定义渲染器拦 table token：拿到的是文档顺序的表，且每张知道自己挂在哪个小标题下。
+	//    有人改回「先 lexer 再自己遍历 tokens」也会全绿，但 section 归属会开始错位 —— 所以连 section 一起验。
+	const p2 = mp.parseMarkdownTables(FIXTURE2)
+	push('静默位', 'lab2 拦 table token：3 张表 · 文档顺序 · section 归属正确',
+		p2.stats.tables === 3 && p2.tables.map((t) => t.section).join('§') === '全国§华东§杭州' &&
+		p2.tables.every((t) => t.columns.length === 5 && t.rows.length === 2),
+		`表数=${p2.stats.tables}，section=${JSON.stringify(p2.tables.map((t) => t.section))}`)
+
+	// 2) 用户规范第 3 条：md 格子全是字符串，进 ECharts 前必须 Number()。
+	//    写成 `value: row[yi]` 也能画图，H5 与 App 却会各自解释 '1,240' —— 而且都不报错。
+	const flat = mp.toFlatRows(p2.tables)
+	push('静默位', '★ lab2 数值清洗：rows[].value 只能是 number 或 null，不能是字符串',
+		flat.rows.length === 6 && flat.rows.every((r) => r.value === null || typeof r.value === 'number'),
+		`实际类型：${flat.rows.map((r) => `${r.name}=${r.value === null ? 'null' : typeof r.value}`).join(' ')}`)
+	push('静默位', 'lab2 千分位取到值（1,240 → 1240）',
+		(flat.rows.find((r) => r.name === '华东') || {}).value === 1240,
+		`华东=${JSON.stringify((flat.rows.find((r) => r.name === '华东') || {}).value)}`)
+	// 缺数必须留行 + null + 留痕：丢行会让「柱子少了一根」变成没人报警的静默错
+	// （拿同一批表换指定值列为「完成数」，2号仓 那一格就是 '-'）
+	const miss = mp.toFlatRows(p2.tables, { valueCol: '完成数' })
+	push('静默位', 'lab2 值列取不到数：保留行 + value=null + 记 warning（不丢行也不补 0）',
+		miss.rows.length === 6 && (miss.rows.find((r) => r.name === '2号仓') || {}).value === null &&
+		miss.warnings.some((w) => /取不到/.test(w)),
+		`rows=${miss.rows.length} 2号仓 value=${JSON.stringify((miss.rows.find((r) => r.name === '2号仓') || {}).value)} warnings=${JSON.stringify(miss.warnings)}`)
+	push('静默位', 'lab2 旁格缺数不污染主值（2号仓 订单数=240 而 完成数=null）',
+		flat.rows.length === 6 && (flat.rows.find((r) => r.name === '2号仓') || {}).value === 240 &&
+		(flat.rows.find((r) => r.name === '2号仓') || {}).metrics['完成数'] === null,
+		JSON.stringify((flat.rows.find((r) => r.name === '2号仓') || {}).metrics))
+
+	// 3) ★ 递归更新回归位。初版在 currentData 里调 syncRoot() 回写 pathStack，
+	//    computed 依赖了自己写的 ref ⇒ 一次求值触发一次重算 ⇒「数据全对但点了不动」。
+	//    这条只验「反复求值之后栈的引用与长度都没动」，正是那次修复的可执行表达。
+	const d2 = dd.useDrillDown(flat.rows)
+	const stack0 = d2.pathStack.value
+	void d2.currentData.value
+	void d2.currentData.value
+	void d2.breadcrumb.value
+	void d2.isRoot.value
+	void d2.maxDepth.value
+	push('静默位', '★ lab2 递归更新回归位：反复求值派生态不得回写 pathStack',
+		d2.pathStack.value === stack0 && d2.pathStack.value.length === 1 && d2.breadcrumb.value.length === 1,
+		`栈引用是否同一=${d2.pathStack.value === stack0}，栈长=${d2.pathStack.value.length}（回写栈 = Maximum recursive updates exceeded）`)
+	push('静默位', 'lab2 根名由数据派生（rootName / breadcrumb[0] 都是「全国」）',
+		d2.rootName.value === '全国' && d2.breadcrumb.value.join('§') === '全国' && d2.isRoot.value === true,
+		`rootName=${JSON.stringify(d2.rootName.value)} roots=${d2.tree.value.roots.length}`)
+	push('静默位', 'lab2 树连通（多根=文档写歪，附录表会抢根位）',
+		d2.tree.value.roots.length === 1 && d2.tree.value.collisions.length === 0 && d2.maxDepth.value >= 3,
+		`roots=${d2.tree.value.roots.length} collisions=${JSON.stringify(d2.tree.value.collisions)} maxDepth=${d2.maxDepth.value}`)
+
+	// 4) 下钻/返回的语义：栈、面包屑、当前层数据必须同时跟着变
+	const e1 = d2.drillDown({ name: '华东' })
+	push('静默位', 'lab2 drillDown 压栈后 currentData 换成下一层（上海/杭州）',
+		e1.ok === true && d2.depth.value === 2 && d2.breadcrumb.value.join('§') === '全国§华东' &&
+		d2.currentData.value.map((r) => r.name).sort().join('§') === '上海§杭州',
+		`ok=${JSON.stringify(e1)} 层=${JSON.stringify(d2.currentData.value.map((r) => r.name))}`)
+	push('静默位', 'lab2 下一层仍标得出谁能继续点（上海不可钻 / 杭州可钻）',
+		d2.currentData.value.every((r) => (r.name === '杭州') === !!r.drillable),
+		JSON.stringify(d2.currentData.value.map((r) => `${r.name}:${r.drillable}`)))
+	push('静默位', 'lab2 防回环（再点「全国」必须给原因而不是把栈拉长）',
+		d2.drillDown({ name: '全国' }).reason === 'loop' && d2.depth.value === 2,
+		`depth=${d2.depth.value}`)
+	const back1 = d2.goBack()
+	push('静默位', 'lab2 goBack 弹栈回根层级且 isRoot 复位', back1.ok === true && d2.isRoot.value === true,
+		JSON.stringify(back1))
+	push('静默位', 'lab2 根层级 goBack 返回原因而不是把栈清成空',
+		d2.goBack().reason === 'root' && d2.pathStack.value.length === 1, `栈长=${d2.pathStack.value.length}`)
+	const e2 = d2.drillDown({ name: '1号仓' })
+	push('静默位', 'lab2 点到叶子要给 no_child 原因（点了没反应会被当成坏了）', e2.ok === false && e2.reason === 'no_child',
+		JSON.stringify(e2))
+	d2.reset()
+
+	// 5) 投影层：option 结构 + Number 清洗 + 量纲 + 动画位（用户第 4 步的三条硬要求）
+	const bar = dd.toBarOption(d2.currentData.value)
+	push('静默位', 'lab2 投影给得出 xAxis/yAxis/series，且 series 数值是 number',
+		bar.option.xAxis.data.length === bar.nums.length && bar.option.yAxis.type === 'value' &&
+		bar.option.series[0].data.length === bar.nums.length && bar.nums.length >= 2 &&
+		bar.option.series[0].data.every((p) => p.value === null || typeof p.value === 'number'),
+		`series 长度=${bar.option.series[0].data.length} nums=${JSON.stringify(bar.nums)}`)
+	// 按需引入没装 TitleComponent：option 里出现 title 这个键就报
+	// 「Component title is used but not imported」（实测 H5 命中过），删掉那行才是对的
+	push('静默位', '★ lab2 投影不写 title 键（未引入 TitleComponent，写了只刷控制台）',
+		!('title' in bar.option), `实际键：${Object.keys(bar.option).sort().join(', ')}`)
+	push('静默位', 'lab2 动画位配齐（animationEasing / 更新时长都要有，下钻才丝滑）',
+		!!bar.option.animationEasing && !!bar.option.animationEasingUpdate && bar.option.animationDurationUpdate > 0,
+		`${bar.option.animationEasing} / ${bar.option.animationEasingUpdate} / ${bar.option.animationDurationUpdate}`)
+	// 每根柱带 itemId：pickBand 认身份而不是认下标（图未重绘完时下标属于旧图）
+	push('静默位', 'lab2 柱体带 itemId，且 pickBand 按 key 命中（下标给错也不串位）',
+		bar.option.series[0].data.every((p) => typeof p.itemId === 'string' && p.itemId) &&
+		dd.pickBand(d2.currentData.value, { key: '华东', i: 9 }).name === '华东',
+		`itemId=${JSON.stringify(bar.option.series[0].data.map((p) => p.itemId))}`)
+
+	const rateBar = dd.toBarOption(mp.toFlatRows(mp.parseMarkdownTables(FIXTURE2_RATE).tables, { valueCol: '完成率' }).rows)
+	push('静默位', 'lab2 率值列：格子带 % 才 ×100 并标 unit（1 → 96，不是 0.96）',
+		rateBar.unit === '%' && rateBar.scale === 100 && rateBar.nums[0] === 96, `unit=${rateBar.unit} scale=${rateBar.scale} nums=${JSON.stringify(rateBar.nums)}`)
+	const fakeBar = dd.toBarOption(mp.toFlatRows(mp.parseMarkdownTables(FIXTURE2_FAKE_RATE).tables, { valueCol: '客单价' }).rows)
+	push('静默位', 'lab2 列名带「率」不等于百分数（62.7 不能画成 6,270%）',
+		fakeBar.scale === 1 && fakeBar.unit === '' && fakeBar.nums[0] === 62.7, `scale=${fakeBar.scale} nums=${JSON.stringify(fakeBar.nums)}`)
+
+	// 6) demo 件是可选的：新项目故意没搬 mock / 页面时不该报假红，但搬了就得符合要求
+	const MD2 = rel('src', 'mock', 'drill-tree.md')
+	if (existsSync(MD2)) {
+		const doc = mp.parseMarkdownTables(readFileSync(MD2, 'utf8'))
+		// 附录那种「口径变更说明」表不是数据（2 行、没得钻），以它凑数会让这条变成假断言，所以先排掉
+		const dataTables = doc.tables.filter((t) => !/附录|口径/.test(t.section || ''))
+		push('静默位', 'lab2 夹具每张数据表都是 5 行（用户要求「每个表 5 条数据」；附录表不算）',
+			dataTables.length >= 9 && dataTables.every((t) => t.rows.length === 5),
+			`数据表 ${dataTables.length} 张（共 ${doc.tables.length} 张），行数=${dataTables.map((t) => t.rows.length).join('/')}`)
+		const dDoc = dd.useDrillDown(mp.toFlatRows(doc.tables).rows)
+		push('静默位', 'lab2 夹具至少 3 层能钻（用户要求「层级至少 3 层」）', dDoc.maxDepth.value >= 3,
+			`maxDepth=${dDoc.maxDepth.value}（根名=${dDoc.rootName.value}）`)
+		push('静默位', 'lab2 夹具数值有差异（同层不许全相等，否则柱子看不出对比）', (() => {
+			const byParent = new Map()
+			for (const r of dDoc.tree.value.exact.get(dDoc.rootName.value) || []) {
+				byParent.set(r.parent, (byParent.get(r.parent) || []).concat(r.value))
+			}
+			return [...byParent.values()].every((vs) => new Set(vs).size === vs.length)
+		})(), '根层 5 个值出现重复 —— 「数值要做出差异」被改没了')
+	}
+	if (existsSync(rel('src', 'pages', 'lab2', 'lab2.vue'))) {
+		const page = stripComments(readFileSync(rel('src', 'pages', 'lab2', 'lab2.vue'), 'utf8'))
+		push('静默位', 'lab2 页面用 <script setup>（用户规范第 1 条）',
+			/<script\s[^>]*\bsetup\b/.test(readFileSync(rel('src', 'pages', 'lab2', 'lab2.vue'), 'utf8')) &&
+			!!page.match(/DrillChart|drill-chart/), '页面没内联 script setup 或没挂 DrillChart')
+		// pages.json 是 JSONC（行内有 // 注释），解析会报错；注册与否只看这一个字段，直接文匹配
+		push('静默位', 'pages.json 注册了 pages/lab2/lab2（不注册就是 404，且没有任何报错）',
+			/"path"\s*:\s*"pages\/lab2\/lab2"/.test(readFileSync(rel('src', 'pages.json'), 'utf8')),
+			'没找到 lab2 页的路由注册')
+		const idx = readFileSync(rel('src', 'pages', 'index', 'index.vue'), 'utf8')
+		push('静默位', '★ 首页有 lab2 入口（用户追加要求「首页顶部新增试验台入口」）',
+			/pages\/lab2\/lab2/.test(idx) && /SHOW_LAB2_ENTRY/.test(idx) &&
+			/showLab2|SHOW_LAB2_ENTRY/.test(readFileSync(rel('src', 'config.js'), 'utf8')),
+			'入口链接、开关常量与 config.js 的导出三者必须都在：少了开关是白屏，少了 url 是进不去')
+	}
+} catch (e) {
+	lab2Ran = false
+	push('静默位', 'lab2 行为断言可执行', false, `抛出异常：${e.message}`)
+}
+
+/* 构建配置位：整节里唯一必须靠文本判据的一条，因为它发生在打包期，Node 里根本跑不到。
+ * 官方 vite 插件做的两件事都得在：optimizeDeps.exclude（防 Symbol 双份）与 zrender 的 wx→uni 垫片
+ * （App 端靠 env.wxa 为真才会 ctx.draw()）。手写 exclude 也合法，所以两个都认。 */
+{
+	const VITE = rel('vite.config.js')
+	if (existsSync(VITE)) {
+		const cfg = stripComments(readFileSync(VITE, 'utf8'))
+		const DC = rel('src', 'components', 'drill-chart', 'DrillChart.vue')
+		const usesUniEcharts = existsSync(DC) && /uni-echarts/.test(readFileSync(DC, 'utf8'))
+		if (usesUniEcharts) {
+			push('静默位', '★ lab2 构建配置：uni-echarts 不得被 vite 预打包（UniEcharts 插件或显式 optimizeDeps.exclude）',
+				/UniEcharts\s*\(/.test(cfg) || /optimizeDeps[\s\S]{0,240}?exclude[\s\S]{0,160}['"]uni-echarts['"]/.test(cfg),
+				'缺了它 dev 下会生成 .vite/deps/uni-echarts_shared.js（自带一份 ECHARTS_KEY），inject 落空 → 空白图且不报错')
+		}
+		if (existsSync(DC)) {
+			const dcAll = readFileSync(DC, 'utf8')
+			const dc = stripComments(dcAll)
+			push('静默位', '★ lab2 provideEcharts 在组件里显式可见（Symbol 对不上就是空白图）',
+				/provideEcharts\s*\(/.test(dc), 'uni-echarts 的 useEcharts() 是 inject，父级没 provide 时不抛错、只画不出来')
+			push('静默位', 'lab2 卸载必 dispose（用户规范第 2 条：路由来回切会漏实例）',
+				/onUnmounted\s*\(/.test(dc) && /\.dispose\s*\(\s*\)/.test(dc),
+				`onUnmounted=${/onUnmounted\s*\(/.test(dc)} dispose=${/\.dispose\s*\(\s*\)/.test(dc)}`)
+			push('静默位', 'lab2 图表容器有写死的像素高度（H5 会渲染成 0 高，App 端一样）',
+				/height\s*:\s*\{[^}]*default\s*:\s*['"]\d+px['"]/.test(dcAll), "没找到形如 `height: { … default: '400px' }` 的显式高度")
+			push('静默位', 'lab2 绑定了点击事件并走 drillDown（用户第 4 步）',
+				/@on\\.?click|click/.test(dc) && /drillDown|enter\s*\(/.test(dc), '没找到 click 绑定或没调到下钻')
+		}
+	}
+}
+
 const LAB = rel('src', 'pages', 'lab', 'lab.vue')
 if (existsSync(LAB)) {
 	const lab = stripComments(readFileSync(LAB, 'utf8'))
@@ -281,6 +526,30 @@ for (const [key, min] of Object.entries(SPEC_MIN)) {
 	} catch (e) {
 		push('断言网', `${key}.spec.js 可加载`, false, e.message)
 	}
+}
+
+/* lab2 的断言网（住在 composables 目录下，与上面四个不同路，所以单独一条）。
+ * 94 是本轮现场跑量出来的：拦 table token / 扁平 rows / 索引树 / 父子加和自洽闸 / 下钻会话 / 投影 / 边界文档七组。
+ * npm 入口也在这里一并钉：脚本存在才能被重跑，否则下轮改数据的人不知道它存在。 */
+{
+	const spec = rel('src/composables/__tests__/lab2.spec.js')
+	const MIN = 94
+	if (!existsSync(spec)) {
+		push('断言网', 'lab2.spec.js 可加载', false, '文件不存在')
+	} else {
+		try {
+			const rows = (await importMod('src/composables/__tests__/lab2.spec.js')).run()
+			const failed = rows.filter((r) => r.pass === false).length
+			push('断言网', `lab2.spec.js 条数 ≥ ${MIN}（现 ${rows.length}）`, rows.length >= MIN && failed === 0,
+				`条数=${rows.length}，其中失败 ${failed} 条（失败细节请跑 npm run check:lab2）`)
+		} catch (e) {
+			push('断言网', 'lab2.spec.js 可加载', false, e.message)
+		}
+	}
+	try {
+		const s = JSON.parse(readFileSync(rel('package.json'), 'utf8')).scripts || {}
+		push('环境', 'npm script check:lab2 存在（lab2 断言网的重跑入口）', !!s['check:lab2'], s['check:lab2'] || '缺失')
+	} catch { /* package.json 读不到就当没这条 */ }
 }
 
 /* ================= 五、运行环境前提 =================
@@ -332,6 +601,7 @@ try {
 	}
 } catch { /* package.json 读不到就当没这条，不报红 */ }
 if (!behaviorRan) console.log('\n[提示] 行为断言未能执行，先确认两个模块能被 Node 以 ESM 方式 import。')
+if (!lab2Ran) console.log('[提示] lab2 行为断言未能执行：先确认 src/composables 两个件能 import（它们不该碰 DOM/uni）。')
 
 /* ================= 输出 ================= */
 let pass = 0
