@@ -5,12 +5,12 @@
 | 文件 | 行数 | 职责 |
 |---|---|---|
 | `src/composables/useMarkdownParser.js` | 429 | Markdown → 表格 → 扁平 rows（拦 table token） |
-| `src/composables/useDrillDown.js` | 504 | 扁平行 → 树 → 路径栈 → ECharts option |
+| `src/composables/useDrillDown.js` | 530 | 扁平行 → 树 → 路径栈 → ECharts option |
 | `src/components/drill-chart/DrillChart.vue` | 370 | uni-echarts 组件壳：provide / 容器 / 点击 / 撤高亮 / dispose |
 | `src/pages/lab2/lab2.vue` | 438 | 页面集成：换文档、换指标列、明细表、诊断区 |
 | `src/mock/drill-tree.md` | 139 | 测试文档（11 张表 = 10 数据 + 1 附录，52 行，3 层可钻，5,975 字节） |
 | `src/mock/drill-tree.js` | 46 | 上面那份 md 的导出壳 |
-| `src/composables/__tests__/lab2.spec.js` | 279 | 98 条断言（`npm run check:lab2`） |
+| `src/composables/__tests__/lab2.spec.js` | 288 | 104 条断言（`npm run check:lab2`） |
 | `vite.config.js` | 21 | `UniEcharts()` 插件位（第六节 ① 的成因） |
 
 跑法：`npm run dev:h5` → 首页顶部「试验台 lab2 · MD 下钻图」→ 进去点柱子；
@@ -411,6 +411,9 @@ renderjs 路线跨「逻辑层 → 视图层」有序列化，函数会被**静�
    这是它在选型桌上唯一新增的筹码。
    再补一条本轮定的边界：两边的代码已做到**运行时零耦合**（见第十节），
    所以"并存"的成本现在只剩体积与人的注意力，不再只剩"改一边会不会弄坏另一边"。
+6. **底部标签改成恒水平之后，可读性没目视。** 现在按「绘图区 ÷ 柱数」收缩可写宽度并截断，
+   375px / 5 根这个量级下「南京东路店」会不会被截成「南京东路…」、窄到 320px 时挤不挤，
+   都是按估的 `PLOT_W_PX = 300` 推的，不是量的。断言只钉住了配置的形状，钉不住眼观。
 
 ---
 
@@ -495,3 +498,5 @@ ratio 不等于百分数，每一条都是实测换来的。共享时它们由�
    那 5 条等价断言会不会红？为什么？
 10. 「点无下级的柱子它变蓝了」为什么 echarts 一声不响？`emphasis` 写在 series 级与 item 级谁生效、
     为什么？移动端的 `tap` 为什么会把这层蓝留在图上不走？
+11. 把底部标签从斜排改成恒水平，为什么不能只删 `rotate`？echarts 6 有没有「太挤就自己转一下」的
+    自动倾斜（去 `AxisBuilder.js` 找那一行）？`width` 写死与按柱数收缩，各自在柱多柱少时坏在哪？

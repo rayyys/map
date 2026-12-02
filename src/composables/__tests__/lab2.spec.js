@@ -228,6 +228,15 @@ export function run() {
 	eq('不可钻柱子的静止色仍是灰', leafProj.option.series[0].data[0].itemStyle.color, '#aeb9cc')
 	ok('可钻柱子的命中色是深蓝', proj.option.series[0].data[0].emphasis?.itemStyle?.color === '#1f4fd8', JSON.stringify(proj.option.series[0].data[0].emphasis))
 
+	// 底部标签恒水平（用户要求）。撤掉「>4 根就斜排」的兜底后，截断必须跟着柱数收缩，否则叠字
+	const ax = (n) => toBarOption(Array.from({ length: n }, (_, i) => ({ name: `站点${i}`, value: i + 1 }))).option.xAxis.axisLabel
+	ok('柱多也不斜（那条 >4 就 rotate 30 的判据已撤）', ax(5).rotate === 0 && ax(9).rotate === 0, `5根=${ax(5).rotate} 9根=${ax(9).rotate}`)
+	ok('interval 仍钉在 0（一根柱一个标签，不许抽稀）', ax(5).interval === 0, String(ax(5).interval))
+	ok('每格宽度随柱数收缩（截断替斜排干活）', ax(9).width < ax(3).width, `3根=${ax(3).width} 9根=${ax(9).width}`)
+	ok('收缩有下限，不至于截成一串省略号', ax(40).width >= 34, `40根=${ax(40).width}`)
+	ok('空层算不出 Infinity 宽度（JSON 里会变 null）', Number.isFinite(toBarOption([]).option.xAxis.axisLabel.width), String(toBarOption([]).option.xAxis.axisLabel.width))
+	ok('截断用单字符省略号而不是默认三个点', ax(5).overflow === 'truncate' && ax(5).ellipsis === '…', `${ax(5).overflow}/${JSON.stringify(ax(5).ellipsis)}`)
+
 	// 率值列的量纲闸：只有格子带 % 才 ×100
 	const rateProj = toBarOption(rateFlat.rows.filter((r) => r.parent === '全国'))
 	eq('完成率列放大 100 倍', near(rateProj.nums[0], 96.2, 1e-9), true)

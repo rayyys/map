@@ -181,6 +181,16 @@ export function resolveScale(data) {
 }
 
 /**
+ * 底部标签的横向预算，配合下面 xAxis.axisLabel 的注释读。
+ *
+ * PLOT_W_PX：375px 屏上绘图区的量级 —— 375 减 y 轴标签 ≈45 减 grid.left 12 减 grid.right 16 ≈ 302，取整 300。
+ * LABEL_MIN_W：34px ≈ fontSize 10 的两个半汉字，再收缩就只是在截一串省略号。
+ * 两个都是**按屏宽估的常数**而不是实测：屏更宽时只是少截几个字，不影响「恒水平」这个结论。
+ */
+const PLOT_W_PX = 300
+const LABEL_MIN_W = 34
+
+/**
  * 当前层级数据 → ECharts option（纯投影，第 4 步要的东西）。
  *
  * ⚠ 与 src/utils/chart.js 的 `toEChartsOption` 有一处刻意的不同：
@@ -266,14 +276,30 @@ export function toBarOption(data, opt = {}) {
 				type: 'category',
 				data: labels,
 				axisTick: { alignWithLabel: true },
+				/**
+				 * 底部标签**恒水平**（用户要求：斜着读起来费劲）。
+				 * 原来那句 `rotate: labels.length > 4 ? 30 : 0` 是「排不下就斜排」的兜底，
+				 * 而 mock 每张表都是 5 行 —— 等于每一层都在斜。撤掉这个兜底就得换另一个：
+				 * 让每格的可写宽度跟着柱子数收缩，超出部分截断。两者不能都不写，否则柱子一多，
+				 * 居中的相邻标签直接叠字（斜排时同一份宽度安全，是因为它的横向占位是
+				 * `字宽·cos30° + 字高·sin30°` ≈ 0.87w + 5px，比平着窄一截）。
+				 * ⚠ 别指望库替我们兜底：echarts 6 的轴标签角度**只读** `axisLabel.rotate`
+				 *   （component/axis/AxisBuilder.js:875 `(retrieve(cfg.raw.labelRotate, labelModel.get('rotate')) || 0) * PI / 180`），
+				 *   没有「太挤就自己转一下」的自动倾斜 —— 不写这一行也是 0，写出来是为了让形状稳定、断言钉得住。
+				 *   截断这条路是真读的：`createTextStyle` 取 overflow（label/labelStyle.js:280）、
+				 *   width/ellipsis 在 TEXT_PROPS_SELF（同文件 339），落到 zrender `parsePlainText` 的 `overflow === 'truncate'`。
+				 */
 				axisLabel: {
 					interval: 0,
-					// 5 根柱子在 375px 屏上刚好排不下 4 字名，超过 4 个就先斜排
-					rotate: labels.length > 4 ? 30 : 0,
+					rotate: 0,
 					fontSize: 10,
 					margin: 8,
-					width: 64,
-					overflow: 'truncate'
+					// `|| 1` 挡空层：300/0 得到 Infinity，而 JSON.stringify(Infinity) 是 null
+					width: Math.max(LABEL_MIN_W, Math.floor(PLOT_W_PX / (labels.length || 1))),
+					overflow: 'truncate',
+					// 单个「…」而不是默认的三个点：这是排版选择而不是宽度账（窄屏上 CJK 全角 ellipsis
+					// 与三个 ASCII 点差不多宽），真嫌占位就删这一行；zrender 自会「省略号装不下就不加」
+					ellipsis: '…'
 				}
 			},
 			yAxis: {
