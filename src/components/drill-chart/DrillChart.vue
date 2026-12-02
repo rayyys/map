@@ -149,6 +149,24 @@ const matchedByText = computed(() => {
 const hint = computed(() => (chart.value.warnings || []).join(' '))
 
 /**
+ * 撤销命中高亮（只在「点了却没进层」时叫）。
+ *
+ * 为什么需要它：移动端 tap 只有 mouseover、没有 mouseout，被点中的柱子会一直停在
+ * emphasis 态。下钻失败时若不主动 downplay，用户看到的就是「一根柱变深了却没进下一层」——
+ * 图上任何「已经选中」的暗示都在谎称可下钻（命中色本身已按 drillable 分支，见 toBarOption）。
+ * ⚠ dispatchAction 在实例未就绪/已销毁时是**抛** "ECharts is not initialized yet." 的
+ * （uni-echarts 的 publicApi 包装，shared-core.js:694），所以必须包 try/catch，
+ * 与 onUnmounted 里 dispose 兜底同一条教训。
+ */
+function clearEmphasis() {
+	try {
+		chartRef.value.dispatchAction({ type: 'downplay', seriesIndex: 0 })
+	} catch (e) {
+		// 实例都不在，就没有高亮可撤，这不是错误
+	}
+}
+
+/**
  * 点击柱子 → 下钻。
  *
  * ⚠ 命中判定不能直接信 `dataIndex`：从数据变了到 canvas 重绘完之间有个窗口，
@@ -163,6 +181,7 @@ function onBarClick(params) {
 	const hit = pickBand(currentData.value, { key: item.itemId != null ? item.itemId : p.name, i: p.dataIndex })
 	if (!hit) {
 		msg.value = { text: '这次点击没落在我认识的数据上，已拒接（图可能还没重绘完）', warn: true }
+		clearEmphasis()
 		emit('drill', { ok: false, reason: 'stale', name: p.name })
 		return
 	}
@@ -184,6 +203,8 @@ function enter(name) {
 	} else if (res.reason === 'empty_label') {
 		msg.value = { text: '点到的这一格没有名字', warn: true }
 	}
+	// 没进层就不该留下「已选中」的视觉承诺（原因见 clearEmphasis）
+	if (!res.ok) clearEmphasis()
 	emit('drill', res)
 	return res
 }

@@ -312,7 +312,16 @@ export function toBarOption(data, opt = {}) {
 						// 透明度会被 morph 的叠加还原逻辑二次计算（chart.js 里同一条教训）
 						itemStyle: r.drillable
 							? { color: '#2e6bff', borderRadius: [6, 6, 0, 0] }
-							: { color: '#aeb9cc', borderColor: '#8f9bb0', borderWidth: 1, borderRadius: [6, 6, 0, 0] }
+							: { color: '#aeb9cc', borderColor: '#8f9bb0', borderWidth: 1, borderRadius: [6, 6, 0, 0] },
+						/**
+						 * 深蓝 = 「这根能点进去」的专属信号，所以命中色必须写在 **item 级**并按 drillable 分支。
+						 * 写在 series 级等于连灰柱也声明了 fill：echarts 只在**没声明** emphasis.fill 时才退化成
+						 * liftColor(normalFill)（util/states.js:177），声明了就无条件盖掉 normal 色 —— 于是点一根
+						 * 没有下级的柱子它也变蓝，而移动端 tap 之后没有 mouseout，这层蓝会一直停在那根柱上
+						 * （DrillChart 的 clearEmphasis 是第二道闸，只管「点了却没进层」）。
+						 * 不可钻的留空对象 → 走默认提亮，得到浅灰反馈：有响应，但不冒充可下钻。
+						 */
+						emphasis: r.drillable ? { itemStyle: { color: '#1f4fd8' } } : {}
 					})),
 					label: {
 						show: true,
@@ -321,7 +330,8 @@ export function toBarOption(data, opt = {}) {
 						color: '#475569',
 						formatter: (p) => (p.data && p.data.text) || ''
 					},
-					emphasis: { focus: 'none', itemStyle: { color: '#1f4fd8' } }
+					// focus 留在 series 级（每根柱子都继承）；命中色不在这儿，见上面 data item 的注释
+					emphasis: { focus: 'none' }
 				}
 			]
 		}

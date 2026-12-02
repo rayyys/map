@@ -220,6 +220,14 @@ export function run() {
 	ok('不写 grid.containLabel（echarts 6 的 legacy 降级开关）', proj.option.grid.containLabel === undefined, JSON.stringify(proj.option.grid))
 	ok('轴与柱子共用同一份显示文本（shown 与 data.text 同源）', proj.shown[0] === proj.option.series[0].data[0].text, `${proj.shown[0]} / ${proj.option.series[0].data[0].text}`)
 
+	// 命中高亮的语义闸（用户指出：点无下级的柱子会停在深蓝 = 「可下钻」的信号在说谎）
+	// 不带 drillable 的行就是叶子层，正好用来查「不可钻」那一支
+	const leafProj = toBarOption([{ name: '湖滨店', value: 100 }, { name: '滨江仓', value: 80 }])
+	ok('series 级不声明 emphasis 填色（一声明就无条件盖掉每根柱的 normal 色）', !leafProj.option.series[0].emphasis?.itemStyle, JSON.stringify(leafProj.option.series[0].emphasis))
+	ok('不可钻的柱子没有蓝色 emphasis', leafProj.option.series[0].data.every((d) => !(d.emphasis && d.emphasis.itemStyle && d.emphasis.itemStyle.color)), JSON.stringify(leafProj.option.series[0].data.map((d) => d.emphasis)))
+	eq('不可钻柱子的静止色仍是灰', leafProj.option.series[0].data[0].itemStyle.color, '#aeb9cc')
+	ok('可钻柱子的命中色是深蓝', proj.option.series[0].data[0].emphasis?.itemStyle?.color === '#1f4fd8', JSON.stringify(proj.option.series[0].data[0].emphasis))
+
 	// 率值列的量纲闸：只有格子带 % 才 ×100
 	const rateProj = toBarOption(rateFlat.rows.filter((r) => r.parent === '全国'))
 	eq('完成率列放大 100 倍', near(rateProj.nums[0], 96.2, 1e-9), true)

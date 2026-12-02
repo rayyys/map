@@ -5,12 +5,12 @@
 | 文件 | 行数 | 职责 |
 |---|---|---|
 | `src/composables/useMarkdownParser.js` | 429 | Markdown → 表格 → 扁平 rows（拦 table token） |
-| `src/composables/useDrillDown.js` | 494 | 扁平行 → 树 → 路径栈 → ECharts option |
-| `src/components/drill-chart/DrillChart.vue` | 349 | uni-echarts 组件壳：provide / 容器 / 点击 / dispose |
+| `src/composables/useDrillDown.js` | 504 | 扁平行 → 树 → 路径栈 → ECharts option |
+| `src/components/drill-chart/DrillChart.vue` | 370 | uni-echarts 组件壳：provide / 容器 / 点击 / 撤高亮 / dispose |
 | `src/pages/lab2/lab2.vue` | 438 | 页面集成：换文档、换指标列、明细表、诊断区 |
 | `src/mock/drill-tree.md` | 139 | 测试文档（11 张表 = 10 数据 + 1 附录，52 行，3 层可钻，5,975 字节） |
 | `src/mock/drill-tree.js` | 46 | 上面那份 md 的导出壳 |
-| `src/composables/__tests__/lab2.spec.js` | 271 | 94 条断言（`npm run check:lab2`） |
+| `src/composables/__tests__/lab2.spec.js` | 279 | 98 条断言（`npm run check:lab2`） |
 | `vite.config.js` | 21 | `UniEcharts()` 插件位（第六节 ① 的成因） |
 
 跑法：`npm run dev:h5` → 首页顶部「试验台 lab2 · MD 下钻图」→ 进去点柱子；
@@ -184,9 +184,9 @@ const currentNode = computed(() =>
 
 ---
 
-## 五、组件层：跨端要做的四件事（用户第 4 步）
+## 五、组件层：跨端要做的五件事（用户第 4 步）
 
-`DrillChart.vue` 只干三件事：投影成 option、绑点击、卸载 dispose。剩下全是坑。
+`DrillChart.vue` 只干四件事：投影成 option、绑点击、点击没进层就撤高亮、卸载 dispose。剩下全是坑。
 
 ### ① `provideEcharts(echarts)` 是必需行，不是可选优化
 
@@ -238,6 +238,36 @@ uni-echarts 自己在 `onBeforeUnmount` 里已经 dispose 了，所以这一句*
 但「依赖第三方组件的清理」和「自己写清楚清理」是两回事：换库、升版本、或哪天有人改掉它，
 泄漏只会表现为"路由来回切几次后 App 越来越卡"，极难定位。`isDisposed()` 先判 + try/catch 包住，
 是因为实例已销毁时调公共 API 会抛 `ECharts is not initialized yet.` —— 那是正常路径不是错误。
+
+### ⑤ 命中色必须写在 data item 级，不能写在 series 级
+
+用户报的现象：**点一根没有下级的柱子，它也变成蓝色**。静止态本来是对的（可钻 `#2e6bff`、
+不可钻 `#aeb9cc`），问题全在命中态，原来那行是：
+
+```js
+emphasis: { focus: 'none', itemStyle: { color: '#1f4fd8' } }   // ❌ series 级，对每根柱子都生效
+```
+
+判据在 echarts 自己手里：`util/states.js:177` —— **只有没声明** `emphasis.fill` 时才退化成
+`liftColor(normalFill)`（灰柱会得到浅灰），声明了就无条件盖掉 normal 色。而 `BarView:732` 的
+`setStatesStylesFromModel(el, itemModel)` 拿的是 **data item 的 model**，它沿 model 树继承 series 的
+声明 —— 所以 series 级那一句等于给灰柱也染了蓝。
+
+再叠上移动端的事件形状：`tap` 只有 mouseover、**没有 mouseout**，于是这层蓝会一直停在那根柱子上
+直到点别处。画面在谎称「这根能进」，而同一时刻 tooltip 写着「无更细数据」。改两处：
+
+- 命中色下放到 data item 并按 `drillable` 分支：可钻 `{ itemStyle: { color: '#1f4fd8' } }`，
+  不可钻 `{}`（走默认提亮 → 浅灰反馈：有响应，但不冒充可下钻）；
+- `enter()` 的失败分支与 `pickBand` 的拒接分支各调一次 `dispatchAction({ type: 'downplay', seriesIndex: 0 })`。
+
+第二条不是冗余：撤高亮管的是「已经留在图上的态」（tooltip 的 shadow axisPointer、以及将来有人
+把色改回 series 级的情形）。而 `dispatchAction` 在实例未就绪时是**抛** `ECharts is not initialized yet.`
+的（`shared-core.js:694` 那层 publicApi 包装），所以照 ④ 的同一条教训包 try/catch。
+
+> 这个 bug 的形态值得单独记：**它不是画错了，是语义泄漏**。每个颜色配置项都合法、echarts 一条警告
+> 都不发，但「蓝 = 可下钻」这条只有本 UI 自己知道的约定被一个 series 级的懒声明打破了。断言只能靠
+> 结构去锁（`lab2.spec.js` 里新增 4 条：series 级不得有 `emphasis.itemStyle`、不可钻 item 不得带蓝、
+> 可钻 item 必须带 `#1f4fd8`、不可钻静止色仍是灰），因为它没法用眼睛看。
 
 ---
 
@@ -463,3 +493,5 @@ ratio 不等于百分数，每一条都是实测换来的。共享时它们由�
 8. 把 lab2 换成 renderjs 壳，`toBarOption` 的返回值里哪些字段必须搬家？哪条既有断言会抓住漏搬？
 9. lab2 现在不 import `src/utils/*`。这个"零耦合"靠哪两条**相互独立**的闸守着？把 import 接回去时，
    那 5 条等价断言会不会红？为什么？
+10. 「点无下级的柱子它变蓝了」为什么 echarts 一声不响？`emphasis` 写在 series 级与 item 级谁生效、
+    为什么？移动端的 `tap` 为什么会把这层蓝留在图上不走？
