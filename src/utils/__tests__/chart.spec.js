@@ -25,8 +25,7 @@ import {
 	entityKey,
 	layerGroupId,
 	fmtValue,
-	niceTicks,
-	MAX_ANIM_BANDS
+	niceTicks
 } from '../chart.js'
 import { WEEKLY_REPORT_MD } from '../../mock/weekly-report.js'
 
@@ -268,17 +267,25 @@ export function run() {
 		sBig.bands[0].key
 	)
 	/*
-	 * ★ v21~v26 这一行钉的是**根 option** 上的 `universalTransition.enabled === false`，
-	 * 而 v27 查源码发现那个位置在 echarts 6.1.0 里**没有任何读取点**：全仓唯一读它的
-	 * `model/Series.js:447` 取的是 series 级 option。于是这条断言一直绿着，却什么都没守 ——
-	 * 死键断言给的是虚假安全感，比没有断言更糟。现在钉真位置。
-	 * 开关不再默认关：分裂补间就是这版要的功能，但它必须**跟随 anim.enabled** ——
-	 * EMPTY_SPEC 与关了动画的 spec 拿到一个开着的开关，等于背着人把动画打开了。
+	 * v27 把开关从根 option（死键，无人读）搬到 series（真读取点）并开了 clone；
+	 * v28 又把它关了，但**必须关在真位置上** —— 这条断言守的是后半件事：
+	 * 「关掉」如果只写在根 option，图上照旧在分裂而没人知道（v21~v26 就是这么活的）。
+	 * 开关的取舍理由不在断言里，在 chart.js 的注释与 docs/learn-chart.md 5.6（带实测数字）。
 	 */
 	ok(
-		'★ morph 开关在 series 级（真读取点），根 option 那个死键已确认不存在',
-		!!opt.series[0].universalTransition && opt.series[0].universalTransition.enabled === true && opt.universalTransition === undefined,
+		'★ 分裂补间必须是关的，而且关在 series 级真读取点（根 option 那个死键不存在）',
+		!!opt.series[0].universalTransition && opt.series[0].universalTransition.enabled === false && opt.universalTransition === undefined,
 		`series=${JSON.stringify(opt.series[0].universalTransition)} / root=${JSON.stringify(opt.universalTransition)}`
+	)
+	/*
+	 * 「要顺不要炫」这个决定的加固：anim.enabled 只许管「动不动画」，
+	 * 不许顺便把 morph 分裂带活 —— 否则只要有人为了开关动画改了 anim，分裂就静悄悄回来了。
+	 */
+	ok(
+		'★ 即使 anim.enabled=true 也不得把分裂补间带活（两者是两个独立决定）',
+		toEChartsOption({ ...sBig, animation: { enabled: true, duration: 260 } }).series[0].universalTransition.enabled === false &&
+			toEChartsOption({ ...sBig, animation: { enabled: true, duration: 260 } }).animation === true,
+		JSON.stringify(toEChartsOption({ ...sBig, animation: { enabled: true, duration: 260 } }).series[0].universalTransition)
 	)
 	ok(
 		'★ 关了动画的 spec 不该拿到开着的开关（EMPTY_SPEC 走的是同一张投影）',
@@ -286,9 +293,23 @@ export function run() {
 		JSON.stringify(toEChartsOption(EMPTY_SPEC).series[0].universalTransition)
 	)
 	/*
-	 * 这条以前钉的是 `d.hl.opacity < 1`，而 hl 是个**死键**（全仓没任何地方读它，跟上面那个
-	 * 根级 universalTransition 同一类错）：断言绿着，图上却从来没压暗过。
-	 * 现在钉 echarts 真读取的 `itemStyle`，并且把「动画期间不许自己改透明度」钉成硬约束。
+	 * 死键清扫（v28）。这条直接对应本仓踩了四次的同一类错：
+	 * 根级 universalTransition、data[].hl、spec.animation.stagger、根级 animationDelay ——
+	 * 全都是「断言绿着、图上没效果」。字段已删，这条钉它不许以死键形式回来；
+	 * 而动画必须真的还开着（落到 echarts 真读的 animation/animationDurationUpdate 上）。
+	 */
+	ok(
+		'★ 死键不得复活：option 无 animationDelay、spec.animation 无 stagger，但动画字段本体必须在',
+		!('animationDelay' in opt) &&
+			!('stagger' in sBig.animation) &&
+			!('stagger' in EMPTY_SPEC.animation) &&
+			opt.animation === true &&
+			typeof opt.animationDurationUpdate === 'number',
+		`option.animation=${opt.animation} / durationUpdate=${opt.animationDurationUpdate} / spec.animation=${JSON.stringify(sBig.animation)}`
+	)
+	/*
+	 * 这条以前钉的是 `d.hl.opacity < 1`，而 hl 是个**死键**（全仓没任何地方读它）：
+	 * 断言绿着，图上却从来没压暗过。现在钉 echarts 真读取的 `itemStyle`。
 	 */
 	ok(
 		'不可下钻的柱子带描边（钉 echarts 真读取的 itemStyle，不是没人读的 hl）',
@@ -296,24 +317,20 @@ export function run() {
 		JSON.stringify(opt.series[0].data.map((d) => d.itemStyle))
 	)
 	ok(
-		'★ 任何柱子都不得携带 opacity<1（clone 靠 1-(1-α)^(1/N) 还原叠加色，父柱半透会让 N 份复制品越叠越透）',
+		'★ 任何柱子都不得自带 opacity<1（进出动画的透明度归库管；压暗一律用描边，见 lab.vue .bars-bar.dim）',
 		opt.series[0].data.every((d) => (d.itemStyle || {}).opacity === undefined || (d.itemStyle || {}).opacity === 1),
 		JSON.stringify(opt.series[0].data.map((d) => (d.itemStyle || {}).opacity))
 	)
-	ok(
-		`柱数 > ${MAX_ANIM_BANDS} 时逐柱 stagger 归零`,
-		buildBar(mk(MD_WIDE)).animation.stagger === 0,
-		`45 根柱 stagger=${buildBar(mk(MD_WIDE)).animation.stagger}`
-	)
 	/*
-	 * 这是一条**参数下限**守卫，不是症状守卫，得说清它守的是什么：
-	 * clone 分裂要把 N 份复制品从一个槽位扇开到 N 个位置（实测 8 → 11 根），位移量比
-	 * 「柱子原地长高」大一个量级。260ms 那个值是 v16 为后者定的，从没随动画类型重新量过。
-	 * 它挡不住“时长调错了还是难看”（那只能靠眼睛），但能挡住把它改回旧值时没人问一句。
+	 * 这是一条**参数区间**守卫，不是症状守卫，得说清它守的是什么：
+	 * v28 关掉分裂后，跨层过渡只剩「每根柱各自从基线长高」的纵向位移，
+	 * 500ms 是给跳槽位飞行定的，留在现在只会显得拖沓；而低于 200ms 用户看不清长高过程。
+	 * 它挡不住「时长在区间内但还是难看」（那只能靠眼睛 + scripts/anim-probe.js），
+	 * 但能挡住把它改回旧值时没人问一句。
 	 */
 	ok(
-		'★ 分裂要跨槽位飞行，duration 不得低于 400ms（260 是「原地长高」时代的值）',
-		buildBar(bigTable).animation.duration >= 400,
+		'★ 关分裂后只剩纵向位移，duration 必须落在 200–350ms（500 是跳槽位飞行时代的值）',
+		buildBar(bigTable).animation.duration >= 200 && buildBar(bigTable).animation.duration <= 350,
 		`duration=${buildBar(bigTable).animation.duration}`
 	)
 	eq('45 行表柱数就是 45（无周期列时不折叠）', buildBar(mk(MD_WIDE)).bands.length, 45)

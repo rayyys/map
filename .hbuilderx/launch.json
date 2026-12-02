@@ -3,8 +3,22 @@
     "configurations" : [
         {
             "customPlaygroundType" : "device",
-            "playground" : "custom",
+            "packageName" : "com.demo.mapchat",
+            "playground" : "standard",
             "type" : "uni-app:app-android"
+        },
+        {
+            "app" : {
+                "launchtype" : "local"
+            },
+            "default" : {
+                "launchtype" : "local"
+            },
+            "mp-weixin" : {
+                "launchtype" : "local"
+            },
+            "provider" : "aliyun",
+            "type" : "uniCloud"
         }
     ]
 }

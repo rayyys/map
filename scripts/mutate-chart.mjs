@@ -52,8 +52,9 @@ const MUTATIONS = {
 	mixed_form_silent: [[/if \(pctCells > 0\) \{/, 'if (false) {']],
 	// 守卫：轴下限必须含 0（截断轴会把 5% 的差画成两倍高）。v21 改了锚点：min 不再读 baseline
 	baseline_truncated: [[/min: spec && spec\.axisMin != null \? spec\.axisMin : 0,/, 'min: null,']],
-	// 守卫：option 可 JSON 往返（App 端经 renderjs 序列化会把函数静默丢掉）
-	option_carries_function: [[/animationDelay: null,/, 'animationDelay: (i) => i * 15,']],
+	// 守卫：option 可 JSON 往返（App 端经 renderjs 序列化会把函数静默丢）
+	// v28 换锚点：原来钉的是 `animationDelay: null`，而那个字段本身就是死键、已删
+	option_carries_function: [[/animationDurationUpdate: anim\.duration,/, 'animationDurationUpdate: () => anim.duration,']],
 
 	// ---- 以下为 v21 自检新增守卫对应的变异 ----
 	// 守卫：早退 spec 必须结构完整（v21 的真白屏 bug）
@@ -138,11 +139,11 @@ const MUTATIONS = {
 	// 锚点靠相邻两行写：data item 里 groupId 与 childGroupId 之间只有缩进，没注释
 	group_id_not_carried: [[/groupId,\r?\n(\t+)childGroupId:/, 'childGroupId: $1']],
 	child_group_id_hardcoded: [[/childGroupId: typeof b\.childGroupId === 'string' \? b\.childGroupId : ''/, "childGroupId: ''"]],
-	// 守卫：morph 开关位置必须在 series（真读取点）。搬回根 option 后功能静默失效，
-	// 而 v21~v26 那条断言当时钉的正是这个不生效的位置，所以它一直是绿的 —— 这条变异就是那次虚假安全感的实体
+	// 守卫：morph 开关位置必须在 series（真读取点）。只把「关」写在根 option 的话，
+	// 图上照旧在分裂而代码看着是关着的 —— v21~v26 那次虚假安全感的实体，v28 仍然需要它
 	morph_switch_at_wrong_level: [
-		[/universalTransition: \{ enabled: !!anim\.enabled, divideShape: 'clone' \},/, ''],
-		[/animationDurationUpdate: anim\.duration,/, "animationDurationUpdate: anim.duration,\n\t\tuniversalTransition: { enabled: !!anim.enabled, divideShape: 'clone' },"]
+		[/universalTransition: \{ enabled: !!anim\.enabled && MORPH_DIVIDE, divideShape: 'clone' \},/, ''],
+		[/animationDurationUpdate: anim\.duration,/, "animationDurationUpdate: anim.duration,\n\t\tuniversalTransition: { enabled: false, divideShape: 'clone' },"]
 	],
 	// 守卫：第四态 divide 不能被长度比较抢在前面（下钻前后柱数几乎必然不同）
 	divide_state_missing: [[/if \(b\.length > 0 && next\.groupId != null && next\.groupId !== ''\) \{/, 'if (false) {']],
@@ -153,7 +154,7 @@ const MUTATIONS = {
 	hint_back_to_dead_key: [
 		[/itemStyle: b\.drillable \? \{\} : \{ borderColor: '#b9c4d6', borderWidth: 1, borderType: 'dashed' \}/, "hl: b.drillable ? { opacity: 1 } : { opacity: 0.55 }"]
 	],
-	// 守卫：动画期间不许自带透明度（clone 靠 1-(1-α)^(1/N) 还原叠加色，父柱半透会越叠越透）
+	// 守卫：动画期间不许自带透明度（进出动画的 opacity 归库管，自带半透会被覆盖、也会弄脏压暗语义）
 	bar_alpha_polluted: [
 		[/\{ borderColor: '#b9c4d6', borderWidth: 1, borderType: 'dashed' \}/, "{ borderColor: '#b9c4d6', borderWidth: 1, opacity: 0.55 }"]
 	],
@@ -161,9 +162,31 @@ const MUTATIONS = {
 	bar_width_pixels: [
 		[/barWidth: '56%',/, 'barMaxWidth: 28,']
 	],
-	// 守卫：分裂的位移量要求的时长下限（260ms 是「柱子原地长高」时代定的）
-	duration_too_short_for_divide: [
-		[/duration: 500,/, 'duration: 260,']
+
+	// ---- 以下为 v28「关分裂、要顺不要炫」这个决定对应的变异 ----
+	// 守卫：分裂总开关必须是关的。这条直接对应本版的决定本身
+	morph_divide_turned_back_on: [
+		[/const MORPH_DIVIDE = false/, 'const MORPH_DIVIDE = true']
+	],
+	// 守卫：anim.enabled 只许管动不动画，不许顺手把分裂带活
+	morph_tied_to_anim_enabled: [
+		[/enabled: !!anim\.enabled && MORPH_DIVIDE,/, 'enabled: !!anim.enabled,']
+	],
+	// 守卫：时长上限。500ms 是跳槽位飞行时代定的，关分裂后只会被看得拖沓
+	duration_too_slow_for_growin: [
+		[/duration: 260/, 'duration: 500']
+	],
+	// 守卫：时长下限。太短等于一闪而过，用户看不出是“长高”而不是“刷新”
+	duration_invisible: [
+		[/duration: 260/, 'duration: 60']
+	],
+	// 守卫：已删的 stagger 不许以死键形式回来（从没人消费，钉住它只会给虚假安全感）
+	stagger_dead_key_back: [
+		[/duration: 260/, 'duration: 260,\n\t\t\tstagger: 15']
+	],
+	// 守卫：已删的根级 animationDelay 不许回来（注释曾承诺「由壳补」而壳一行没补）
+	animation_delay_dead_key_back: [
+		[/animationDurationUpdate: anim\.duration,/, 'animationDelay: null,\n\t\tanimationDurationUpdate: anim.duration,']
 	]
 }
 

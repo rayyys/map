@@ -566,7 +566,9 @@ function markPrev() {
 const morphText = computed(() => {
 	// 四态而不是布尔：以前「换 Y 列导致排序变了」会被归进「实体集变了」，
 	// 而实体集明明一模一样 —— 那是错的叙述。v27 又拆出第四态 divide。
-	// 文案只说「有资格」不说「一定补间」：补间行为发生在库内，断言测不到，真机也没结帐。
+	// 文案只说「有资格」不说「一定补间」：补间行为发生在库内，断言测不到，真机也没结账。
+	// v28：分裂补间已整体关掉（chart.js 的 MORPH_DIVIDE），所以 divide 那支只能说「对得上」
+	// 而不能说「会裂开」—— 库里不裂，页面写裂就是文案说谎。
 	const st = morphState(
 		{ type: 'bar', bands: prevKeys.value.map((k, i) => ({ key: k, childGroupId: prevChildGroups.value[i] })) },
 		chartSpec.value
@@ -576,7 +578,7 @@ const morphText = computed(() => {
 		: st === 'reorder'
 			? '同批仅换序 → 实体没变'
 			: st === 'divide'
-				? '父子分裂 → 一根裂成 N 根（组身份对得上）'
+				? '父子分裂 → 组身份对得上，但本版刻意不做分裂补间（要整层一致，见 learn-chart 5.6）'
 				: '实体集无关 → 只能整层推进'
 })
 const foldText = computed(() => {

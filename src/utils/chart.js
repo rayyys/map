@@ -25,8 +25,16 @@
 import { toNumber } from './mdparse.js'
 import { normLabel } from './drill.js'
 
-/** 超过这个柱数就关掉逐柱 stagger 动画：瓶颈从来是节点数与帧内工作量，不是数据量 */
-export const MAX_ANIM_BANDS = 40
+// v28 删掉了这里的 `MAX_ANIM_BANDS = 40`：它唯一的作用是给 `spec.animation.stagger` 归零，
+// 而 stagger 从写下起没被任何壳消费过（第 4 个死键，跟根级 universalTransition、data[].hl 同类）。
+// 故事记在 docs/learn-chart.md 5.6，代码里只留这一行。
+
+/**
+ * 跨层 morph 分裂（一根柱裂成 N 根）的总开关。v28 定为 false。
+ * 放在协议层而不是直接写死在 option 里，是为了让「关掉了」本身可断言、可一刀翻回；
+ * 完整证据与数字在 toEChartsOption 用到它的那段注释里。
+ */
+const MORPH_DIVIDE = false
 
 /**
  * 空态 spec —— 结构完整的单一真相源。
@@ -45,7 +53,7 @@ export const EMPTY_SPEC = {
 	// 本层挂在哪个父实体下。'root' = 顶层，它永远非空 ——
 	// 因为 echarts 拿不到 groupId 时会静默退回按下标配对（那会说谎），见 toEChartsOption
 	groupId: 'root',
-	animation: { enabled: false, duration: 0, stagger: 0 },
+	animation: { enabled: false, duration: 0 },
 	meta: null,
 	warnings: []
 }
@@ -298,13 +306,12 @@ export function buildBar(table, opts = {}) {
 		animation: {
 			enabled: true,
 			/**
-			 * 500ms 不是抄官网的数，是按分裂的位移量重新量过的：
-			 * 以前是 260ms，那是 v16 给「柱子原地长高」定的值。而 clone 分裂要把
-			 * N 根复制品从同一个槽位扇开到 N 个不同位置（实测 8 根 → 11 根），
-			 * 位移量大一个量级，260ms 会把「飞」压成「闪」。官网示例也写的 500。
+			 * 260ms 是 v28 从 500 退回来的。500 是 v27 给「clone 分裂把 N 份复制品从一个槽位
+			 * 扇开到 N 个位置」量的（位移大，短了会把「飞」压成「闪」）；分裂在 v28 关掉以后，
+			 * 跨层过渡变成「每根柱各自从基线长高」，只剩纵向位移，500 就拖沓了。
+			 * 真机如果觉得还慢，只改这一个数。
 			 */
-			duration: 500,
-			stagger: total > MAX_ANIM_BANDS ? 0 : 15
+			duration: 260
 		},
 		meta: { rowCount: table.rows.length, bandCount: total, collapsed: total !== table.rows.length },
 		warnings
@@ -360,7 +367,9 @@ export function toEChartsOption(spec) {
 	return {
 		animation: anim.enabled,
 		animationDuration: anim.duration,
-		animationDelay: null, // 逐柱延迟由壳用函数补，此处占位以保持 JSON-safe
+		// v28 删了这里的 `animationDelay: null`。它原本带着一句「逐柱延迟由壳用函数补」的注释，
+		// 而 lab.vue 里 `grep animationDelay` 零命中 —— 注释承诺的事没人做，字段本身也不生效，
+		// 是纯粹的死键占位。要挂逐柱延迟得先解决「App 端序列化会丢函数」这件事。
 		animationDurationUpdate: anim.duration,
 		// v21 到 v26 这里始终写着一句 `universalTransition: { enabled: false }`，
 		// 而 chart.spec.js 有条断言钉它「下钻不默认开 morph」—— v27 查源码发现：**这个位置在 6.1.0 里没人读**。
@@ -415,16 +424,24 @@ export function toEChartsOption(spec) {
 				// 选 56% 是为了**跟 DOM 壳对齐**：那边 CSS 写的是 `left:22%; width:56%`，
 				// 而 28px 在 682px / 8 根的容器里只占槽位的 33% —— 两个壳的柱子粗细不一样，
 				// 这在 v26 的「两个壳必须说同一件事」里是个没人钉的缺口（见 chart.spec.js 十六组）。
-				// 另一个副作用是想要的：clone 分裂时 N 份复制品叠在同一位置，柱越窄重叠越糊。
+				// v28 浏览器标定补上了另一半证据：实测柱宽 42px、槽位 76px，55%≈实吃 56%，
+				// 而且百分比基准确实是槽位宽（`axisBand.js:120  out.w = pxSpan / len`，不是整条轴宽）。
 				barWidth: '56%',
 				/**
-				 * ★ 分裂补间开关。位置必须在 **series** 上（根 option 那个没人读，见上面那段）。
-				 * `divideShape: 'clone'` 是官网那个效果的开关：父柱复制成 N 份再各自长开；
-				 * 默认的 'split' 是把父柱切成几块，观感完全不同。
-				 * 对应关系不靠这里，靠下面每个 data item 的 groupId / childGroupId。
-				 * 跟随 anim.enabled：EMPTY_SPEC 与关动画的大图不该拿到一个开着的开关。
+				 * ★ v28：分裂补间关掉（v27 接通，v28 关掉）。这不是参数没调好，是语义层二选一，
+				 * 用户定了「要顺不要炫」。逐帧取证的三个硬数字（`scripts/anim-probe.js`，坐标轴从像素里
+				 * 标定出基线 y=418、y 轴 x=62，不做任何假设）：
+				 *   - 点击后第 37ms 墨量 12062 → **3738**，恰好一根整高柱：父层其余 7 根不是淡出，是当帧销毁；
+				 *   - 峰值墨量 21102 = 静止的 **175%**；
+				 *   - 中途「柱子团数」一直是 **1**（克隆体挤在 x 76..350 一坨），到 480ms 才拉开成 11 团。
+				 * 源码解释：`universalTransition.js:397-417` 只要发生过 morph，就给新层里**所有没有 animator
+				 * 的图形**补一个 `animateFrom({opacity:0})`（整层淡入）；而 replaceMerge 把没配对的旧柱
+				 * 随旧组件一起销毁。于是观感是「闪一下没了 → 一根柱裂开 → 其余浮出」。
+				 * 官网那个示例之所以顺：它是分组柱，**每根父柱都有自己的子柱**，不存在无处可去的柱；
+				 * 我们顶层是 1 个 series 的 8 根聚合柱，点 1 根必然剩下 7 根没去处 —— 参数救不了。
+				 * 翻回 true 之前必须先重跑 anim-probe 的三个判据，不要只翻这一个开关。
 				 */
-				universalTransition: { enabled: !!anim.enabled, divideShape: 'clone' },
+				universalTransition: { enabled: !!anim.enabled && MORPH_DIVIDE, divideShape: 'clone' },
 				data: bands.map((b) => ({
 					value: b.value,
 					// itemId 是数据身份，也是壳层回传点击时的主键（见 pickBand）
